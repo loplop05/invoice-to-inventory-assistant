@@ -33,9 +33,9 @@ Use this as the single progress list. Finish one unchecked item at a time and up
 
 ### 3. Extract and evaluate invoice data
 
-- [ ] Define the structured invoice data format, including evidence and page numbers.
+- [x] Define the structured invoice data format, including evidence and page numbers. Implemented in `invoice_models.py` with strict Pydantic models.
 - [ ] Extract supplier, invoice number/date, item description, supplier SKU/barcode, quantity, and unit purchase cost.
-- [ ] Use `Decimal` for all money and quantity calculations where appropriate.
+- [x] Use `Decimal` for all money and quantity calculations where appropriate. The agent validator parses quantity and unit cost strings with `Decimal`.
 - [ ] Create a known-answer data file for the ten sample invoices.
 - [ ] Compare OCR/extraction results with those known answers and record accuracy by field.
 
@@ -52,11 +52,11 @@ Use this as the single progress list. Finish one unchecked item at a time and up
 
 ### 5. Add the cloud AI agent
 
-- [ ] Choose the cloud AI provider and model.
-- [ ] Add the API key securely outside source code and Git.
-- [ ] Make the agent return structured fields with evidence and confidence values.
+- [ ] Choose the cloud AI provider and model. OpenAI Responses API selected on 2026-12-13; the model remains open and is read from `OPENAI_MODEL`.
+- [ ] Add the API key securely outside source code and Git. The code now requires `OPENAI_API_KEY` from the environment or ignored `.env`; no real key has been added.
+- [x] Make the agent return structured fields with evidence and confidence values. Implemented with strict Pydantic Structured Outputs.
 - [ ] Let it use the OCR, lookup, duplicate-check, validation, posting, and quarantine tools.
-- [ ] Treat invoice text as untrusted input and ignore instructions embedded in it.
+- [x] Treat invoice text as untrusted input and ignore instructions embedded in it. The OpenAI instructions explicitly limit the model to extraction and registered tools.
 - [ ] Set the confidence threshold and maximum OCR retries using measured sample results.
 
 ### 6. Add unattended quarantine and evaluation

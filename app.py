@@ -19,6 +19,7 @@ st.set_page_config(
     page_icon="📦",
     layout="centered",
 )
+st.set_page_title("Invoice-to-Inventory Assistant")
 
 st.title("Invoice-to-Inventory Assistant")
 st.write(
@@ -107,3 +108,4 @@ if st.session_state.get("last_reading_name"):
                         disabled=True,
                         key=f"page_text_{st.session_state['last_reading_name']}_{page.page_number}",
                     )
+                

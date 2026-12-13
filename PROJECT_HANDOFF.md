@@ -18,7 +18,7 @@ Build a simple Python and Streamlit application that reads supplier invoices and
 - **No-person workflow:** post a complete invoice automatically when all checks pass. If required information remains unclear, quarantine the entire invoice, log the issue, and make no stock changes. Do not post only some invoice lines.
 - **Agent tools:** the agent can call application tools. It must not have raw SQL access or database credentials. Python services validate requests and perform SQL writes.
 - **Learning:** after a fully validated invoice posts, save an exact supplier-specific SKU-to-product mapping with source invoice provenance. Do not learn from uncertain/quarantined invoices and do not fine-tune the model automatically. Use the product's unique barcode field for barcode lookup.
-- **AI hosting:** use a cloud AI API. The exact provider/model has not been selected.
+- **AI hosting:** use the OpenAI Responses API. The provider was selected on 2026-12-13; the exact model remains configurable and has not been selected.
 - **Stack:** Python, Streamlit, SQL Server, PyMuPDF, and Tesseract OCR.
 - **Samples:** ten fictional JOD invoices are included: five digital PDFs and five image-based scans.
 
@@ -28,10 +28,13 @@ Build a simple Python and Streamlit application that reads supplier invoices and
 - `document_reader.py` extracts selectable PDF text and uses Tesseract for scanned pages/photos.
 - `sql/schema.sql` defines the starting SQL Server schema, including inventory, invoice, issue, internal SKU, and supplier SKU mapping tables. The app is not connected to SQL Server.
 - `AI_AGENT_SCOPE.md` defines the planned agent tools, validation boundary, quarantine behavior, and self-evaluation approach.
+- `invoice_models.py` defines the strict structured invoice proposal with evidence and page references, plus deterministic checks for required fields, ISO dates, positive quantities, and nonnegative decimal costs.
+- `invoice_agent.py` implements the OpenAI Responses API adapter. It requires `OPENAI_API_KEY` and `OPENAI_MODEL` outside source code, uses strict Pydantic structured output, and can call only explicitly registered application tools. It has no SQL access and does not post inventory.
+- `requirements.txt`, `.env.example`, and `.gitignore` provide the OpenAI/Pydantic configuration and keep real keys and local invoice folders out of Git. The SDK is installed, but no API request has been made because no key or model is configured.
 - The development Python environment is verified: Python 3.11.9, Streamlit 1.68.0, and PyMuPDF 2.2 are installed and import successfully. A global `pip check` reports one unrelated conflict (`rag` requires `pypdf>=7.0.0`, while `pypdf 6.21.4` is installed); the project does not declare or use `rag` or `pypdf`.
 - Tesseract OCR is verified on the Windows computer: version 5.5.3.20260724 is available on PATH, and the `eng` and `osd` language data are installed.
 - The current prototype smoke check passed: Streamlit served HTTP 200, the digital sample used PDF text extraction, and the scanned sample used Tesseract OCR with no unreadable pages. The in-app browser permission gate declined the local URL, so the upload widget itself was not exercised in this session.
-- No end-to-end invoice posting or agent evaluation has been implemented yet.
+- SQL Server access, concrete inventory tools, end-to-end invoice posting, and agent evaluation have not been implemented yet.
 
 ## Target architecture
 
@@ -41,7 +44,7 @@ The agent may use tools for OCR retry, supplier/product lookup, duplicate checki
 
 ## Open decisions
 
-- Choose the cloud AI provider and model.
+- Choose the OpenAI model for the Responses API.
 - Choose the SQL Server authentication method and connection settings when database connection work begins. Ammar selected “leave it undecided for now” on 2026-12-13, so agent work may proceed without a database connection.
 - Set the confidence threshold and maximum OCR retry count using the sample invoice evaluation; do not guess values in advance.
 - Define the accuracy metrics and create a known-answer file for the ten sample PDFs.
