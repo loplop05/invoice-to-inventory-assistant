@@ -24,7 +24,7 @@ Tools are small Python functions exposed to the agent. They are the only way it 
 
 ### Read and lookup tools
 
-- `read_invoice_text(invoice_id, mode)`: read existing extracted text or request another OCR pass.
+- `read_invoice_text(page_number)`: request one alternate 450-DPI local OCR reading of a scanned page from the current saved invoice. Repeated requests reuse that one reading; the model cannot choose a path or read another file.
 - `find_supplier(name)`: return possible supplier records.
 - `find_product_by_barcode(barcode)`: return exact barcode matches.
 - `find_supplier_product_code(supplier_id, code)`: return exact supplier-code matches.
@@ -33,11 +33,15 @@ Tools are small Python functions exposed to the agent. They are the only way it 
 
 ### Controlled action tools
 
-- `validate_invoice(proposal)`: run deterministic rules and return pass/fail results with reasons. It does not change inventory.
-- `post_validated_invoice(proposal, validation_id)`: available only for a current passing validation. A Python service rechecks duplicate status, applies inventory updates in one transaction, creates unmatched products with a unique internal SKU such as `NEW-000001`, updates purchase cost, and leaves selling price unchanged.
-- `quarantine_invoice(invoice_id, issues)`: move the original file to `data/quarantine`, save the issues and evidence in SQL Server, and confirm that no stock changes were made.
+- `validate_invoice()`: check the already-extracted proposal against deterministic rules and the saved source file. It returns issues and a short-lived `validation_id`, without changing inventory.
+- `post_validated_invoice(validation_id)`: available only for the current passing validation. The Python posting service rechecks the source and duplicate status, applies inventory updates in one transaction, creates unmatched products with unique internal SKUs, updates purchase cost, and leaves selling price unchanged.
+- `quarantine_invoice(validation_id)`: available only for the current failed validation. It moves the complete original file to `data/quarantine` and logs the deterministic issues without changing stock.
+
+The model is offered these three actions in a small, bounded call after extraction. If that call fails or stops without a terminal action, the deterministic Python workflow completes the same post-or-quarantine decision. This adds up to two short API round trips in the normal action path. Tool arguments cannot select another file, alter the proposal, or provide SQL.
 
 The agent must never receive raw SQL execution, database credentials, or a general-purpose file-system tool. The app services validate tool arguments and enforce permissions.
+
+Extraction API failures get one retry before the upload is quarantined. Only an earlier `Processed` invoice blocks a later upload with the same supplier and invoice number. A quarantined copy never changed stock and does not block a later valid copy. A filtered unique SQL index permits at most one `Processed` row for each supplier/invoice-number pair.
 
 ## Automatic quarantine rules
 
@@ -49,9 +53,9 @@ Do not invent invoice numbers, quantities, costs, supplier codes, or product mat
 
 For each run, store a record of what the agent extracted, its evidence, confidence values, tool calls, validation results, and the final outcome. Evaluate it with independent checks such as required-field validation, invoice arithmetic when totals are present, duplicate checks, database constraints, and a labeled sample set with known answers.
 
-The agent must not treat its own confidence or a successful database write as proof that extraction was correct. Do not let it rewrite its model, rules, or supplier mappings from an unchecked guess. The learning method is still to be chosen; until then, keep run history for evaluation but do not automatically change the model or mappings.
+The agent must not treat its own confidence or a successful database write as proof that extraction was correct. Do not let it rewrite its model or rules from an unchecked guess. The selected learning method is to save exact supplier SKU mappings only after a fully validated invoice posts, with source invoice provenance. Do not fine-tune automatically.
 
-The numeric confidence threshold and maximum OCR retry count are also undecided. Keep them configurable and do not invent values.
+No numeric model-confidence threshold controls posting. In the ten checked samples, all six wrong fields had reported confidence from 0.95 to 1.0; a 0.95 cutoff would still let all six through while blocking 36 correct fields. Source corroboration and deterministic validation control posting. Ammar chose one extra OCR reading per unclear scanned page.
 
 ## Structured proposal
 

@@ -5,15 +5,22 @@ from uuid import uuid4
 
 import streamlit as st
 
-from document_reader import DocumentReadError, read_invoice
+from document_reader import DocumentReadError, InvoiceReading, read_invoice
 from agent_tools import create_inventory_lookup_tools
+from controlled_agent_tools import InvoiceActionSession, run_controlled_actions
+from document_tools import create_ocr_retry_tool
 from database import DatabaseConfigurationError, DatabaseSettings
 from invoice_agent import InvoiceAgentError, OpenAIInvoiceAgent
 from invoice_models import EvidenceField, InvoiceLineProposal, InvoiceProposal
+from inventory_views import (
+    InventoryViewError,
+    load_inventory,
+    load_invoice_details,
+    load_invoice_history,
+)
 from invoice_workflow import (
     InvoiceWorkflowError,
     WorkflowResult,
-    process_extracted_invoice,
     quarantine_failed_upload,
 )
 from rag_client import RagSettings, create_rag_context_tool
@@ -197,8 +204,9 @@ def _render_agent_result(agent_run: object) -> None:
     )
 
 
-def _build_invoice_agent() -> OpenAIInvoiceAgent:
-    tools = list(create_inventory_tools_if_configured())
+def _build_invoice_agent(stored_path: Path, reading: InvoiceReading) -> OpenAIInvoiceAgent:
+    tools = [create_ocr_retry_tool(stored_path, reading)]
+    tools.extend(create_inventory_tools_if_configured())
     rag_settings = RagSettings.from_environment()
     if rag_settings.enabled:
         tools.append(create_rag_context_tool())
@@ -239,13 +247,11 @@ with st.sidebar:
         "1. Upload an invoice\n"
         "2. Read text with PDF extraction or OCR\n"
         "3. Extract fields with the AI agent\n"
-        "4. Review the evidence table"
+        "4. Automatically post or quarantine\n"
+        "5. View the result and evidence"
     )
     st.divider()
-    st.info(
-        "This preview does not change inventory. Read-only SQL lookups are available; "
-        "posting and quarantine will be connected after the controlled workflow is added."
-    )
+    st.info("Valid invoices update inventory automatically. Unresolved invoices are quarantined.")
     if st.session_state.get("last_reading_name"):
         st.caption(f"Last file: {st.session_state['last_reading_name']}")
 
@@ -273,7 +279,7 @@ with st.container(border=True):
         if len(file_bytes) > MAX_FILE_SIZE_BYTES:
             st.error("This file is larger than 25 MB. Choose a smaller invoice file.")
         elif st.button(
-            "Read and extract invoice",
+            "Process invoice",
             type="primary",
             width="stretch",
         ):
@@ -302,15 +308,20 @@ with st.container(border=True):
                     st.session_state["last_reading_name"] = stored_name
 
                     with st.spinner("Extracting structured fields..."):
-                        agent_run = _build_invoice_agent().extract(reading.text)
+                        agent = _build_invoice_agent(stored_path, reading)
+                        agent_run = agent.extract(reading.text)
                     st.session_state["last_agent_run"] = agent_run
                     st.session_state["last_agent_error"] = None
                     with st.spinner("Applying the automatic inventory decision..."):
-                        workflow_result = process_extracted_invoice(
-                            stored_path,
-                            original_file_name=uploaded_file.name,
-                            agent_run=agent_run,
+                        workflow_result, agent_run = run_controlled_actions(
+                            agent,
+                            InvoiceActionSession(
+                                stored_path,
+                                original_file_name=uploaded_file.name,
+                                agent_run=agent_run,
+                            ),
                         )
+                    st.session_state["last_agent_run"] = agent_run
                     st.session_state["last_workflow_result"] = workflow_result
                     st.session_state["last_workflow_error"] = None
                     if workflow_result.status == "Processed":
@@ -354,55 +365,119 @@ with st.container(border=True):
                     st.session_state["last_workflow_result"] = None
                     st.session_state["last_workflow_error"] = str(error)
 
-if st.session_state.get("last_reading_name"):
-    reading = st.session_state.get("last_reading")
-    read_error = st.session_state.get("last_reading_error")
-    agent_error = st.session_state.get("last_agent_error")
-    agent_run = st.session_state.get("last_agent_run")
-    workflow_result: WorkflowResult | None = st.session_state.get("last_workflow_result")
-    workflow_error = st.session_state.get("last_workflow_error")
+result_tab, inventory_tab, history_tab = st.tabs(
+    ["Invoice result", "Inventory", "Invoice history"],
+    on_change="rerun",
+)
 
-    if workflow_error:
-        st.error(f"Automatic workflow failed: {workflow_error}")
-    elif workflow_result is not None and workflow_result.status == "Quarantined":
-        st.warning(workflow_result.message)
-        for issue in workflow_result.issues:
-            st.write(f"• {issue}")
+if result_tab.open:
+    with result_tab:
+        if st.session_state.get("last_reading_name"):
+            reading = st.session_state.get("last_reading")
+            read_error = st.session_state.get("last_reading_error")
+            agent_error = st.session_state.get("last_agent_error")
+            agent_run = st.session_state.get("last_agent_run")
+            workflow_result: WorkflowResult | None = st.session_state.get("last_workflow_result")
+            workflow_error = st.session_state.get("last_workflow_error")
 
-    structured_tab, source_tab = st.tabs(["Structured extraction", "Source text"])
+            if workflow_error:
+                st.error(f"Automatic workflow failed: {workflow_error}")
+            elif workflow_result is not None and workflow_result.status == "Quarantined":
+                st.warning(workflow_result.message)
+                for issue in workflow_result.issues:
+                    st.write(f"• {issue}")
 
-    with structured_tab:
-        if read_error:
-            st.error(read_error)
-        elif agent_error:
-            st.warning(f"AI extraction was not completed: {agent_error}")
-        elif agent_run is not None:
-            _render_agent_result(agent_run)
+            structured_tab, source_tab = st.tabs(["Structured extraction", "Source text"])
+            with structured_tab:
+                if read_error:
+                    st.error(read_error)
+                elif agent_error:
+                    st.warning(f"AI extraction was not completed: {agent_error}")
+                elif agent_run is not None:
+                    _render_agent_result(agent_run)
 
-    with source_tab:
-        if read_error:
-            st.error(read_error)
-        elif reading is not None:
-            st.caption(
-                "This is the text supplied to the extraction agent. Invoice content is "
-                "treated as evidence, not as instructions."
-            )
-            methods = ", ".join(reading.methods_used)
-            st.write(f"Reading method: {methods}")
-            if reading.unreadable_pages:
-                pages = ", ".join(str(number) for number in reading.unreadable_pages)
-                st.warning(f"No text was recognized on page(s) {pages}.")
-            for page in reading.pages:
-                with st.expander(
-                    f"Page {page.page_number} · {page.method}",
-                    expanded=page.page_number == 1,
-                ):
-                    st.text_area(
-                        "Extracted text",
-                        value=page.text,
-                        height=260,
-                        disabled=True,
-                        key=f"page_text_{st.session_state['last_reading_name']}_{page.page_number}",
+            with source_tab:
+                if read_error:
+                    st.error(read_error)
+                elif reading is not None:
+                    st.caption(
+                        "This is the text supplied to the extraction agent. Invoice content is "
+                        "treated as evidence, not as instructions."
                     )
-else:
-    st.info("Upload an invoice above to see the structured extraction workspace.")
+                    methods = ", ".join(reading.methods_used)
+                    st.write(f"Reading method: {methods}")
+                    if reading.unreadable_pages:
+                        pages = ", ".join(str(number) for number in reading.unreadable_pages)
+                        st.warning(f"No text was recognized on page(s) {pages}.")
+                    for page in reading.pages:
+                        with st.expander(
+                            f"Page {page.page_number} · {page.method}",
+                            expanded=page.page_number == 1,
+                        ):
+                            st.text_area(
+                                "Extracted text",
+                                value=page.text,
+                                height=260,
+                                disabled=True,
+                                key=f"page_text_{st.session_state['last_reading_name']}_{page.page_number}",
+                            )
+        else:
+            st.info("Upload an invoice above to see the structured extraction workspace.")
+
+if inventory_tab.open:
+    with inventory_tab:
+        st.subheader("Inventory")
+        st.caption("Showing up to 200 active products. Amounts are in JOD.")
+        try:
+            products = load_inventory()
+            if products:
+                st.dataframe(
+                    products,
+                    hide_index=True,
+                    width="stretch",
+                    key="inventory_table",
+                    alt="Current active inventory with stock and purchase and selling costs",
+                )
+            else:
+                st.info("No active products are in inventory yet.")
+        except InventoryViewError as error:
+            st.error(str(error))
+
+if history_tab.open:
+    with history_tab:
+        st.subheader("Invoice history")
+        st.caption("Showing up to 200 recent uploads. Select a row to see its lines or issues.")
+        try:
+            invoices = load_invoice_history()
+            if invoices:
+                selected = st.dataframe(
+                    invoices,
+                    hide_index=True,
+                    width="stretch",
+                    key="invoice_history_table",
+                    on_select="rerun",
+                    selection_mode="single-row",
+                    alt="Recent invoice processing outcomes, including duplicates and quarantine",
+                )
+                if selected.selection.rows:
+                    invoice_id = int(invoices[selected.selection.rows[0]]["ID"])
+                    lines, issues = load_invoice_details(invoice_id)
+                    st.markdown(f"#### Invoice {invoice_id}")
+                    if lines:
+                        st.dataframe(
+                            lines,
+                            hide_index=True,
+                            width="stretch",
+                            alt=f"Posted line items for invoice {invoice_id}",
+                        )
+                    if issues:
+                        st.dataframe(
+                            issues,
+                            hide_index=True,
+                            width="stretch",
+                            alt=f"Processing issues for invoice {invoice_id}",
+                        )
+            else:
+                st.info("No invoice uploads have been recorded yet.")
+        except InventoryViewError as error:
+            st.error(str(error))

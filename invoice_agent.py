@@ -11,7 +11,7 @@ from dotenv import load_dotenv
 from openai import OpenAI
 
 from document_reader import read_invoice
-from invoice_models import InvoiceProposal, validate_invoice_proposal
+from invoice_models import InvoiceProposal, normalize_invoice_codes, validate_invoice_proposal
 
 
 class InvoiceAgentError(RuntimeError):
@@ -41,6 +41,23 @@ decimal strings so Python can validate them without binary floating point. Suppl
 SKU and barcode are separate fields. When subtotal, tax, or total is printed on the
 invoice, extract it with evidence; otherwise return null for that field. Do not change
 selling prices.
+
+A dash or N/A in a code column means no supplier SKU and no barcode; return null.
+An absent optional code is normal and is not an issue by itself. A valid 13-digit
+EAN code belongs in barcode even if the column says "Code / Barcode" or "Code".
+Read codes only from the same row as that product, never an adjacent row. Put a
+printed code in either supplier_sku or barcode, not both. Product names must exclude
+the printed code, quantity, and price columns. If a non-EAN code's type is unclear,
+report an issue instead of inventing a classification. Preserve 0 and O exactly;
+if OCR makes either uncertain, report an issue. A year-first date such as
+2026/11/04 is unambiguous. A numeric date with the year last is ambiguous only when
+its first and second numbers are both at most 12 and differ; then leave the date
+unresolved and report an issue.
+
+If a required character or description on a scanned page is unclear, call the
+read_invoice_text tool once for that page when it is available. Compare the new
+reading with the original. If they still disagree on a required value, report
+an issue; do not guess from your confidence score.
 """.strip()
 
 
@@ -126,6 +143,7 @@ class AgentRun:
     response_id: str | None
     tool_calls: tuple[ToolCallRecord, ...]
     validation_issues: tuple[str, ...]
+    raw_proposal: InvoiceProposal | None = None
 
 
 class OpenAIInvoiceAgent:
@@ -146,7 +164,7 @@ class OpenAIInvoiceAgent:
                 raise InvoiceAgentError(
                     "Set OPENAI_API_KEY in the environment before running the invoice agent."
                 )
-            client = OpenAI()
+            client = OpenAI(max_retries=0)
         self.client = client
 
         tool_map: dict[str, AgentTool] = {}
@@ -166,22 +184,29 @@ class OpenAIInvoiceAgent:
             {"role": "user", "content": invoice_text}
         ]
         tool_records: list[ToolCallRecord] = []
+        extraction_retries_left = 1
 
         for tool_round in range(self.settings.max_tool_rounds + 1):
-            try:
-                response = self.client.responses.parse(
-                    model=self.settings.model,
-                    instructions=AGENT_INSTRUCTIONS,
-                    input=input_items,
-                    tools=[tool.to_openai_tool() for tool in self.tools.values()],
-                    text_format=InvoiceProposal,
-                    max_output_tokens=self.settings.max_output_tokens,
-                    store=False,
-                )
-            except Exception as error:
-                raise InvoiceAgentError(
-                    "OpenAI invoice extraction failed. Check the API key, model, and network."
-                ) from error
+            while True:
+                try:
+                    response = self.client.responses.parse(
+                        model=self.settings.model,
+                        instructions=AGENT_INSTRUCTIONS,
+                        input=input_items,
+                        tools=[tool.to_openai_tool() for tool in self.tools.values()],
+                        text_format=InvoiceProposal,
+                        max_output_tokens=self.settings.max_output_tokens,
+                        store=False,
+                    )
+                    break
+                except Exception as error:
+                    if extraction_retries_left:
+                        extraction_retries_left -= 1
+                        continue
+                    raise InvoiceAgentError(
+                        "OpenAI invoice extraction failed after one retry. "
+                        "Check the API key, model, and network."
+                    ) from error
 
             output_items = list(getattr(response, "output", []) or [])
             function_calls = [
@@ -244,11 +269,13 @@ class OpenAIInvoiceAgent:
                     f"OpenAI did not return a complete structured invoice proposal (status: {status})."
                 )
 
+            normalized_proposal = normalize_invoice_codes(proposal)
             return AgentRun(
-                proposal=proposal,
+                proposal=normalized_proposal,
                 response_id=getattr(response, "id", None),
                 tool_calls=tuple(tool_records),
-                validation_issues=tuple(validate_invoice_proposal(proposal)),
+                validation_issues=tuple(validate_invoice_proposal(normalized_proposal)),
+                raw_proposal=proposal,
             )
 
         raise InvoiceAgentError("The invoice agent stopped without a final proposal.")
@@ -285,12 +312,20 @@ def _parse_arguments(arguments: str) -> dict[str, Any]:
 
 def _model_to_dict(value: Any) -> dict[str, Any]:
     if hasattr(value, "model_dump"):
-        return value.model_dump(exclude_none=True)
-    if hasattr(value, "to_dict"):
-        return value.to_dict()
-    if isinstance(value, dict):
-        return value
-    raise InvoiceAgentError("The OpenAI response contained an unsupported output item.")
+        data = value.model_dump(exclude_none=True)
+    elif hasattr(value, "to_dict"):
+        data = value.to_dict()
+    elif isinstance(value, dict):
+        data = value
+    else:
+        raise InvoiceAgentError("The OpenAI response contained an unsupported output item.")
+    if data.get("type") == "function_call":
+        return {
+            key: data[key]
+            for key in ("type", "call_id", "name", "arguments")
+            if key in data
+        }
+    return data
 
 
 def _tool_result_text(result: Any, max_chars: int) -> str:

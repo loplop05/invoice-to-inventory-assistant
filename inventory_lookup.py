@@ -138,7 +138,7 @@ def check_duplicate(
     query = (
         "SELECT TOP 1 InvoiceId, SupplierId, InvoiceNumber, Status, UploadedAt "
         "FROM dbo.Invoices "
-        "WHERE SupplierId = ? AND InvoiceNumber = ? AND Status <> N'Failed'"
+        "WHERE SupplierId = ? AND InvoiceNumber = ? AND Status = N'Processed'"
     )
     parameters: list[Any] = [supplier_id, invoice_number.strip()]
     if exclude_invoice_id is not None:

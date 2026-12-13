@@ -125,7 +125,7 @@
       "tax": null,
       "total": "112.500",
       "items": [
-        {"product_name": "Safety Gloves - Nitrile, Size L", "supplier_sku": "ASW-G-L-L", "barcode": null, "quantity": "30", "unit_purchase_cost": "1.350"},
+        {"product_name": "Safety Gloves - Nitrile, Size L", "supplier_sku": "ASW-GL-L", "barcode": null, "quantity": "30", "unit_purchase_cost": "1.350"},
         {"product_name": "High Visibility Vest - XL", "supplier_sku": null, "barcode": null, "quantity": "10", "unit_purchase_cost": "4.200"},
         {"product_name": "Safety Goggles - Clear", "supplier_sku": "ASW-GG-01", "barcode": null, "quantity": "15", "unit_purchase_cost": "2.000"}
       ]

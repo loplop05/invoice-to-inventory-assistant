@@ -11,6 +11,7 @@ from database import DatabaseSettings, connect
 from inventory_lookup import normalize_product_name
 from inventory_service import generate_internal_sku
 from invoice_models import InvoiceLineProposal, InvoiceProposal, validate_invoice_proposal
+from source_validation import validate_source_file
 
 
 class InvoicePostingError(RuntimeError):
@@ -38,6 +39,7 @@ def post_invoice(
     """Post a complete valid invoice, or roll back every database change."""
 
     validation_issues = validate_invoice_proposal(proposal)
+    validation_issues.extend(validate_source_file(proposal, stored_file_path))
     if validation_issues:
         raise InvoicePostingError(
             "Invoice is not safe to post: " + "; ".join(validation_issues)
@@ -180,7 +182,7 @@ def _find_duplicate(cursor: Any, supplier_id: int, invoice_number: str) -> tuple
     cursor.execute(
         "SELECT TOP 1 InvoiceId, Status "
         "FROM dbo.Invoices WITH (UPDLOCK, HOLDLOCK) "
-        "WHERE SupplierId = ? AND InvoiceNumber = ? AND Status <> N'Failed' "
+        "WHERE SupplierId = ? AND InvoiceNumber = ? AND Status = N'Processed' "
         "ORDER BY InvoiceId",
         supplier_id,
         invoice_number,

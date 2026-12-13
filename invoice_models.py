@@ -71,6 +71,42 @@ class InvoiceProposal(AgentModel):
     )
 
 
+def _is_ean13(value: str) -> bool:
+    """Recognize a 13-digit EAN code only when its check digit is valid."""
+
+    if len(value) != 13 or not value.isascii() or not value.isdecimal():
+        return False
+    weighted_sum = sum(
+        int(digit) * (1 if index % 2 == 0 else 3)
+        for index, digit in enumerate(value[:12])
+    )
+    check_digit = (10 - weighted_sum % 10) % 10
+    return check_digit == int(value[-1])
+
+
+def normalize_invoice_codes(proposal: InvoiceProposal) -> InvoiceProposal:
+    """Put a valid EAN-13 code in barcode, keeping its source evidence."""
+
+    normalized_items: list[InvoiceLineProposal] = []
+    for item in proposal.items:
+        sku = (item.supplier_sku.value or "").strip()
+        barcode = (item.barcode.value or "").strip()
+        if _is_ean13(sku) and (not barcode or barcode == sku):
+            normalized_items.append(
+                item.model_copy(
+                    update={
+                        "supplier_sku": item.supplier_sku.model_copy(
+                            update={"value": None, "confidence": None, "evidence": "", "page": None}
+                        ),
+                        "barcode": item.supplier_sku,
+                    }
+                )
+            )
+        else:
+            normalized_items.append(item)
+    return proposal.model_copy(update={"items": normalized_items})
+
+
 def _field_label_has_value(field: EvidenceField) -> bool:
     return field.value is not None and bool(field.value.strip())
 

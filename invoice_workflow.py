@@ -43,6 +43,7 @@ def process_extracted_invoice(
     original_file_name: str,
     agent_run: AgentRun,
     settings: DatabaseSettings | None = None,
+    record_run: bool = True,
 ) -> WorkflowResult:
     """Post a valid extraction or quarantine the complete original file."""
 
@@ -53,9 +54,10 @@ def process_extracted_invoice(
             source_file,
             original_file_name=original_file_name,
             issues=issues,
+            proposal=agent_run.proposal,
             settings=settings,
         )
-        return _record_terminal(result, agent_run, settings)
+        return record_terminal_run(result, agent_run, settings) if record_run else result
 
     processed_file = _move_to_processed(source_file)
     try:
@@ -74,10 +76,10 @@ def process_extracted_invoice(
             proposal=agent_run.proposal,
             settings=settings,
         )
-        return _record_terminal(result, agent_run, settings)
+        return record_terminal_run(result, agent_run, settings) if record_run else result
 
     result = _posting_result(posting, processed_file)
-    return _record_terminal(result, agent_run, settings)
+    return record_terminal_run(result, agent_run, settings) if record_run else result
 
 
 def quarantine_failed_upload(
@@ -95,10 +97,10 @@ def quarantine_failed_upload(
         issues=(issue,),
         settings=settings,
     )
-    return _record_terminal(result, None, settings)
+    return record_terminal_run(result, None, settings)
 
 
-def _record_terminal(
+def record_terminal_run(
     result: WorkflowResult,
     agent_run: AgentRun | None,
     settings: DatabaseSettings | None,

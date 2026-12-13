@@ -35,7 +35,7 @@ def record_agent_run(
     validation_issues: list[str] = []
     if agent_run is not None:
         proposal_json = json.dumps(
-            agent_run.proposal.model_dump(mode="json"),
+            (agent_run.raw_proposal or agent_run.proposal).model_dump(mode="json"),
             ensure_ascii=False,
         )
         response_id = agent_run.response_id

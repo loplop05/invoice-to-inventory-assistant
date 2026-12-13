@@ -104,6 +104,13 @@ CREATE INDEX IX_Invoices_Supplier_InvoiceNumber
     ON dbo.Invoices (SupplierId, InvoiceNumber);
 GO
 
+CREATE UNIQUE INDEX UX_Invoices_Processed_Supplier_InvoiceNumber
+    ON dbo.Invoices (SupplierId, InvoiceNumber)
+    WHERE Status = N'Processed'
+      AND SupplierId IS NOT NULL
+      AND InvoiceNumber IS NOT NULL;
+GO
+
 CREATE TABLE dbo.AgentRuns
 (
     AgentRunId BIGINT IDENTITY(1,1) NOT NULL

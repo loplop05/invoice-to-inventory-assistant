@@ -16,6 +16,10 @@ Use this as the single progress list. Finish one unchecked item at a time and up
 - [x] Use the OpenAI Responses API with `gpt-4o-mini`.
 - [x] Integrate the optional Public-RAG API as a read-only agent context tool. Configure `RAG_BASE_URL` and enable it only when the separate RAG server is running.
 - [x] Generate ten fictional sample invoices: five digital PDFs and five scanned PDFs.
+- [x] Quarantine numeric dates that remain ambiguous between day/month and month/day; use clearer local 300-DPI OCR for scans; classify a valid 13-digit EAN code as a barcode.
+- [x] Allow one extra local OCR reading per unclear scanned page; the retry tool is bound to the uploaded file and page number.
+- [x] Use source checks instead of a numeric model-confidence posting cutoff; all six wrong fields in the saved evaluation reported 0.95–1.0 confidence.
+- [x] Retry a failed OpenAI extraction call once before quarantine, and allow a later valid upload after an earlier quarantined copy.
 
 ## Remaining work
 
@@ -39,7 +43,8 @@ Use this as the single progress list. Finish one unchecked item at a time and up
 - [x] Use `Decimal` for all money and quantity calculations where appropriate. The agent validator parses quantity and unit cost strings with `Decimal`.
 - [x] Integrate the optional Public-RAG API before evaluation work. The client and bounded `retrieve_supplier_context` tool are implemented in `rag_client.py`; the local service is not running yet.
 - [x] Create a known-answer data file for the ten sample invoices. `evaluation/known_answers.json` records the headers, totals, and 33 item rows checked against the sample PDFs; every line sum matches its subtotal.
-- [ ] Compare OCR/extraction results with those known answers and record accuracy by field.
+- [x] Compare OCR/extraction results with those known answers and record accuracy by field. The initial run found 212/225 fields and 2/10 complete invoices correct, with eight wrong proposals passing field validation. RAG was disabled.
+- [x] Resolve the sample-revealed extraction and posting-safety gaps: blank optional codes, valid EAN-13 barcode classification, ambiguous numeric dates, and OCR-damaged identifiers/names. `source_validation.py` now checks the original file and a second OCR pass before `post_invoice` connects to SQL. The latest extraction-only run found 219/225 fields and 6/10 complete invoices correct; all four incorrect proposals were blocked, five correct invoices were eligible, and one correct invoice was blocked by its ambiguous printed date. This ten-sample result does not establish safety on real invoices.
 
 ### 4. Implement inventory rules and safe tools
 
@@ -51,40 +56,40 @@ Use this as the single progress list. Finish one unchecked item at a time and up
 - [x] Update quantity and purchase cost only; never update selling price. The posting `UPDATE` changes only `QuantityOnHand` and `PurchaseCost`.
 - [x] Save learned supplier SKU mappings only after a successful validated post, with source invoice provenance. The posting transaction writes `SourceInvoiceId`, and rollback removes the mapping if any later line fails.
 - [x] Expose supplier/product/duplicate lookups as narrow read-only agent tools. `agent_tools.py` gives the model only parameterized application functions; it receives no raw SQL or database credentials.
-- [ ] Expose deterministic validation, posting, and quarantine as direct controlled agent tools. The app-side workflow already invokes the deterministic services, and posting revalidates the complete proposal before any write.
+- [x] Expose deterministic validation, posting, and quarantine as direct controlled agent tools. `controlled_agent_tools.py` binds them to the saved proposal/file, requires a current validation ID, blocks posting when validation fails, and uses the existing workflow for atomic posting or whole-invoice quarantine. The Streamlit app offers the tools in a bounded action call after extraction and falls back to the deterministic workflow if that call does not finish. Local mocked action checks and a no-upload Streamlit page load passed; real SQL posting remains unverified.
 
 ### 5. Add the cloud AI agent
 
 - [x] Choose the cloud AI provider and model. OpenAI Responses API with `gpt-4o-mini` selected on 2026-12-13 and configured through `OPENAI_MODEL`.
 - [x] Add the API key securely outside source code and Git. The local ignored `.env` contains the key; its value was not read or exposed.
 - [x] Make the agent return structured fields with evidence and confidence values. Implemented with strict Pydantic Structured Outputs.
-- [ ] Let it use the OCR, lookup, duplicate-check, validation, posting, and quarantine tools.
+- [x] Let it use the OCR, lookup, duplicate-check, validation, posting, and quarantine tools. The app registers `read_invoice_text` for scanned-page retry with the existing read-only inventory tools, and the bounded post-extraction action call offers validation, posting, and quarantine. The model cannot select a file path or SQL. A local mocked retry check passed; the complete paid tool sequence has not been runtime-verified.
 - [x] Treat invoice text as untrusted input and ignore instructions embedded in it. The OpenAI instructions explicitly limit the model to extraction and registered tools.
-- [ ] Set the confidence threshold and maximum OCR retries using measured sample results.
+- [x] Set the confidence rule and maximum OCR retries using measured sample results. Ammar chose no numeric confidence cutoff because a 0.95 cutoff would miss all six wrong saved fields and block 36 correct fields. `document_tools.py` allows one extra OCR reading per unclear scanned page; source checks and deterministic rules gate posting.
 
 ### 6. Add unattended quarantine and evaluation
 
 - [x] Move unresolved invoices into `data/quarantine` and save issue details in SQL Server. Implemented in `invoice_quarantine.py` and called by the automatic workflow.
 - [x] Ensure quarantine never changes inventory and has no human approval screen. The service only writes invoice/issue records and restores both file/database state on failure.
 - [x] Record agent output, evidence, tool results, validation, and final status for each run. `agent_run_history.py` persists these fields in `dbo.AgentRuns`, and the automatic workflow records terminal outcomes.
-- [ ] Evaluate against the known-answer samples and independent checks; do not count the agent's confidence alone as proof.
-- [ ] Add safe retry and duplicate protection so an invoice cannot post twice.
+- [x] Evaluate against the known-answer samples and independent checks; do not count the agent's confidence alone as proof. The report compares source-checked fields, OCR phrase visibility, line counts, and deterministic validation outcomes; wrong values sometimes carried 0.9–1.0 confidence.
+- [x] Add safe retry and duplicate protection so an invoice cannot post twice. `invoice_agent.py` disables hidden SDK retries and performs at most one explicit retry for a failed extraction call. Both lookup and posting treat only `Processed` invoices as duplicate blockers, so a quarantined copy can be reuploaded. `sql/migrations/003_processed_invoice_uniqueness.sql` was applied locally and adds a unique filtered index on processed supplier/invoice pairs; the fresh schema includes it too. A mocked retry check and read-only duplicate/index checks passed. Concurrent end-to-end posting is not yet runtime-verified.
 
 ### 7. Finish the Streamlit experience
 
 - [x] Show processing status, successful posting results, duplicate skips, and quarantine reasons. The automatic workflow now reports these terminal outcomes in the Streamlit page.
-- [ ] Add a simple inventory view and invoice history.
-- [ ] Keep the interface simple; do not add a human correction/approval workflow to the MVP.
+- [x] Add a simple inventory view and invoice history. `inventory_views.py` provides read-only SQL queries for up to 200 active products, 200 recent invoices, and one invoice's lines/issues. `app.py` shows Inventory and Invoice history tabs with a selectable history row; hidden tabs do not query the database on each rerun. Local SQL reads returned three products and one history row, and the running Streamlit agent API loaded both tabs without an exception. Dataframe-row selection itself was not exercised by the headless API.
+- [x] Keep the interface simple; do not add a human correction/approval workflow to the MVP. The current Streamlit page has one `Process invoice` action, read-only extraction/inventory/history tables, and no `st.data_editor`, correction form, or approval action.
 
 ### 8. Verify the complete MVP
 
-- [ ] Verify successful invoice posting, duplicate skipping, new product creation, and internal SKU generation.
-- [ ] Verify that an unreadable or invalid invoice is quarantined with zero stock changes.
-- [ ] Verify that a database failure rolls back the whole invoice transaction.
-- [ ] Verify that purchase cost changes while selling price remains unchanged.
-- [ ] Verify OCR and extraction on all ten sample PDFs.
+- [x] Verify successful invoice posting, duplicate skipping, new product creation, and internal SKU generation. In a fresh temporary SQL Server database, the first fictional invoice posted three lines, created `NEW-000001` through `NEW-000003`, and saved two supplier-code mappings. A second copy was recorded as `Duplicate` pointing to the first invoice; products, quantities, and costs were unchanged. The temporary database and test file copies were removed.
+- [x] Verify that an unreadable or invalid invoice is quarantined with zero stock changes. In an isolated SQL database, an ambiguous-date sample and an unreadable PDF were both moved to `data/quarantine` with issue records; the database had zero products and zero invoice lines. The unreadable-file check exposed a Windows file lock from failed path-based PyMuPDF opening, so `document_reader.py` now opens file bytes. Digital and scanned reading still worked, and temporary data was removed.
+- [x] Verify that a database failure rolls back the whole invoice transaction. In a fresh temporary SQL database, a trigger forced failure while inserting the second invoice line. The workflow quarantined the original and logged an issue; suppliers, products, supplier-code mappings, and invoice lines all remained at zero. The temporary database and copied file were removed.
+- [x] Verify that purchase cost changes while selling price remains unchanged. In an isolated SQL database, an existing product with quantity 5, purchase cost 0.1000 JOD, and selling price 1.0000 JOD matched an invoice line by exact name. After posting, quantity was 53 and purchase cost was 0.2500 JOD; selling price was still 1.0000 JOD. The temporary database and copied file were removed.
+- [x] Verify OCR and extraction on all ten sample PDFs. All pages were readable; one API extraction error succeeded on a single retry. The recorded accuracy is below safe unattended posting quality, so this is a completed evaluation, not a passed end-to-end MVP check.
 - [ ] Run the checks when Ammar asks for implementation verification.
 
 ## Not implemented yet
 
-The current app uploads invoices, reads them, and runs the controlled post-or-quarantine workflow with structured results. SQL Server is connected through `database.py`; lookup, duplicate detection, internal SKU generation, atomic posting, quarantine, and run history are implemented. Evaluation, inventory/history views, direct model-callable action tools, and runtime verification remain future work.
+The current app uploads invoices, reads them, and runs the controlled post-or-quarantine workflow with structured results. SQL Server is connected through `database.py`; lookup, duplicate detection, processed-invoice uniqueness, one extraction API retry, internal SKU generation, atomic posting, quarantine, source checks, bounded OCR retry and action tools, run history, and read-only inventory/history tabs are implemented. Model confidence is recorded but does not control posting. The simple UI has no human correction or approval step. Isolated SQL checks verified successful posting, duplicate skip, invalid/unreadable quarantine, rollback after a forced second-line failure, and purchase-cost updates without changing selling price. The final unchecked item is running implementation verification requested by Ammar; the remaining meaningful gap is a live action-call/browser-upload check.
