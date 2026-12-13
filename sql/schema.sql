@@ -1,0 +1,152 @@
+/*
+Invoice-to-Inventory Assistant: initial SQL Server schema.
+
+Run this script once inside the InvoiceInventoryAssistant database.
+The app will create internal SKUs in Python by reading the next value from
+dbo.InternalSkuSequence and formatting it as NEW-000001, NEW-000002, and so on.
+*/
+
+CREATE SEQUENCE dbo.InternalSkuSequence
+    AS BIGINT
+    START WITH 1
+    INCREMENT BY 1;
+GO
+
+CREATE TABLE dbo.Suppliers
+(
+    SupplierId INT IDENTITY(1,1) NOT NULL
+        CONSTRAINT PK_Suppliers PRIMARY KEY,
+    SupplierName NVARCHAR(200) NOT NULL
+        CONSTRAINT UQ_Suppliers_SupplierName UNIQUE,
+    CreatedAt DATETIME2 NOT NULL
+        CONSTRAINT DF_Suppliers_CreatedAt DEFAULT SYSUTCDATETIME()
+);
+GO
+
+CREATE TABLE dbo.Products
+(
+    ProductId INT IDENTITY(1,1) NOT NULL
+        CONSTRAINT PK_Products PRIMARY KEY,
+    InternalSKU NVARCHAR(30) NOT NULL
+        CONSTRAINT UQ_Products_InternalSKU UNIQUE,
+    ProductName NVARCHAR(300) NOT NULL,
+    Barcode NVARCHAR(100) NULL,
+    QuantityOnHand DECIMAL(18,3) NOT NULL
+        CONSTRAINT DF_Products_QuantityOnHand DEFAULT (0),
+    PurchaseCost DECIMAL(18,4) NULL,
+    SellingPrice DECIMAL(18,4) NULL,
+    IsActive BIT NOT NULL
+        CONSTRAINT DF_Products_IsActive DEFAULT (1),
+    CreatedAt DATETIME2 NOT NULL
+        CONSTRAINT DF_Products_CreatedAt DEFAULT SYSUTCDATETIME(),
+    CONSTRAINT CK_Products_QuantityOnHand_NonNegative
+        CHECK (QuantityOnHand >= 0),
+    CONSTRAINT CK_Products_PurchaseCost_NonNegative
+        CHECK (PurchaseCost IS NULL OR PurchaseCost >= 0),
+    CONSTRAINT CK_Products_SellingPrice_NonNegative
+        CHECK (SellingPrice IS NULL OR SellingPrice >= 0)
+);
+GO
+
+CREATE UNIQUE INDEX UX_Products_Barcode
+    ON dbo.Products (Barcode)
+    WHERE Barcode IS NOT NULL;
+GO
+
+CREATE TABLE dbo.SupplierProductCodes
+(
+    SupplierProductCodeId INT IDENTITY(1,1) NOT NULL
+        CONSTRAINT PK_SupplierProductCodes PRIMARY KEY,
+    SupplierId INT NOT NULL,
+    ProductId INT NOT NULL,
+    SupplierSKU NVARCHAR(100) NOT NULL,
+    CONSTRAINT FK_SupplierProductCodes_Suppliers
+        FOREIGN KEY (SupplierId) REFERENCES dbo.Suppliers (SupplierId),
+    CONSTRAINT FK_SupplierProductCodes_Products
+        FOREIGN KEY (ProductId) REFERENCES dbo.Products (ProductId),
+    CONSTRAINT UQ_SupplierProductCodes_Supplier_SKU
+        UNIQUE (SupplierId, SupplierSKU)
+);
+GO
+
+CREATE TABLE dbo.Invoices
+(
+    InvoiceId BIGINT IDENTITY(1,1) NOT NULL
+        CONSTRAINT PK_Invoices PRIMARY KEY,
+    SupplierId INT NULL,
+    SupplierNameText NVARCHAR(200) NULL,
+    InvoiceNumber NVARCHAR(100) NULL,
+    InvoiceDate DATE NULL,
+    OriginalFileName NVARCHAR(260) NOT NULL,
+    StoredFilePath NVARCHAR(500) NOT NULL,
+    Status NVARCHAR(20) NOT NULL
+        CONSTRAINT DF_Invoices_Status DEFAULT (N'Uploaded'),
+    DuplicateOfInvoiceId BIGINT NULL,
+    UploadedAt DATETIME2 NOT NULL
+        CONSTRAINT DF_Invoices_UploadedAt DEFAULT SYSUTCDATETIME(),
+    CONSTRAINT FK_Invoices_Suppliers
+        FOREIGN KEY (SupplierId) REFERENCES dbo.Suppliers (SupplierId),
+    CONSTRAINT FK_Invoices_DuplicateOf
+        FOREIGN KEY (DuplicateOfInvoiceId) REFERENCES dbo.Invoices (InvoiceId),
+    CONSTRAINT CK_Invoices_Status
+        CHECK (Status IN (N'Uploaded', N'Processing', N'Quarantined',
+                          N'Processed', N'Duplicate', N'Failed'))
+);
+GO
+
+CREATE INDEX IX_Invoices_Supplier_InvoiceNumber
+    ON dbo.Invoices (SupplierId, InvoiceNumber);
+GO
+
+CREATE TABLE dbo.InvoiceLines
+(
+    InvoiceLineId BIGINT IDENTITY(1,1) NOT NULL
+        CONSTRAINT PK_InvoiceLines PRIMARY KEY,
+    InvoiceId BIGINT NOT NULL,
+    LineNumber INT NOT NULL,
+    ProductId INT NULL,
+    RawProductName NVARCHAR(300) NOT NULL,
+    SupplierItemCode NVARCHAR(100) NULL,
+    Barcode NVARCHAR(100) NULL,
+    Quantity DECIMAL(18,3) NULL,
+    UnitPurchaseCost DECIMAL(18,4) NULL,
+    Status NVARCHAR(20) NOT NULL
+        CONSTRAINT DF_InvoiceLines_Status DEFAULT (N'Pending'),
+    CONSTRAINT FK_InvoiceLines_Invoices
+        FOREIGN KEY (InvoiceId) REFERENCES dbo.Invoices (InvoiceId),
+    CONSTRAINT FK_InvoiceLines_Products
+        FOREIGN KEY (ProductId) REFERENCES dbo.Products (ProductId),
+    CONSTRAINT UQ_InvoiceLines_Invoice_LineNumber
+        UNIQUE (InvoiceId, LineNumber),
+    CONSTRAINT CK_InvoiceLines_Quantity_Positive
+        CHECK (Quantity IS NULL OR Quantity > 0),
+    CONSTRAINT CK_InvoiceLines_UnitPurchaseCost_NonNegative
+        CHECK (UnitPurchaseCost IS NULL OR UnitPurchaseCost >= 0),
+    CONSTRAINT CK_InvoiceLines_Status
+        CHECK (Status IN (N'Pending', N'Ready', N'Posted', N'Skipped', N'Quarantined'))
+);
+GO
+
+CREATE TABLE dbo.ProcessingIssues
+(
+    ProcessingIssueId BIGINT IDENTITY(1,1) NOT NULL
+        CONSTRAINT PK_ProcessingIssues PRIMARY KEY,
+    InvoiceId BIGINT NOT NULL,
+    InvoiceLineId BIGINT NULL,
+    IssueType NVARCHAR(40) NOT NULL,
+    Description NVARCHAR(1000) NOT NULL,
+    DetectedValue NVARCHAR(1000) NULL,
+    MissingFields NVARCHAR(500) NULL,
+    Status NVARCHAR(20) NOT NULL
+        CONSTRAINT DF_ProcessingIssues_Status DEFAULT (N'Open'),
+    CreatedAt DATETIME2 NOT NULL
+        CONSTRAINT DF_ProcessingIssues_CreatedAt DEFAULT SYSUTCDATETIME(),
+    ResolvedAt DATETIME2 NULL,
+    CONSTRAINT FK_ProcessingIssues_Invoices
+        FOREIGN KEY (InvoiceId) REFERENCES dbo.Invoices (InvoiceId),
+    CONSTRAINT FK_ProcessingIssues_InvoiceLines
+        FOREIGN KEY (InvoiceLineId) REFERENCES dbo.InvoiceLines (InvoiceLineId),
+    CONSTRAINT CK_ProcessingIssues_Status
+        CHECK (Status IN (N'Open', N'Resolved'))
+);
+GO
