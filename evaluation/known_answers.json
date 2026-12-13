@@ -1,0 +1,148 @@
+{
+  "description": "Manually checked against the ten fictional sample PDFs. Dates are normalized to YYYY-MM-DD; quantities and JOD amounts are decimal strings. A missing code or tax is null.",
+  "invoices": [
+    {
+      "file": "invoice_01_northstar_office_supply.pdf",
+      "supplier_name": "Northstar Office Supply",
+      "invoice_number": "NS-24001",
+      "invoice_date": "2026-11-03",
+      "subtotal": "43.000",
+      "tax": null,
+      "total": "43.000",
+      "items": [
+        {"product_name": "Ballpoint Pen - Blue", "supplier_sku": "NS-101", "barcode": null, "quantity": "48", "unit_purchase_cost": "0.250"},
+        {"product_name": "A5 Notebook - 80 Sheets", "supplier_sku": "NS-207", "barcode": null, "quantity": "20", "unit_purchase_cost": "1.250"},
+        {"product_name": "Paper Clips - 33 mm", "supplier_sku": null, "barcode": null, "quantity": "10", "unit_purchase_cost": "0.600"}
+      ]
+    },
+    {
+      "file": "invoice_02_cedar_grove_foodservice.pdf",
+      "supplier_name": "Cedar Grove Foodservice",
+      "invoice_number": "CG-7782",
+      "invoice_date": "2026-11-04",
+      "subtotal": "60.200",
+      "tax": null,
+      "total": "60.200",
+      "items": [
+        {"product_name": "White Sugar - 1 kg bag", "supplier_sku": "CG-SUG1", "barcode": null, "quantity": "12", "unit_purchase_cost": "0.750"},
+        {"product_name": "Coffee Beans - 500 g", "supplier_sku": "CG-CF50", "barcode": null, "quantity": "8", "unit_purchase_cost": "3.900"},
+        {"product_name": "Paper Cups - 8 oz, pack of 50", "supplier_sku": null, "barcode": null, "quantity": "6", "unit_purchase_cost": "1.500"},
+        {"product_name": "Black Tea - 20 bags", "supplier_sku": "CG-TEA20", "barcode": null, "quantity": "10", "unit_purchase_cost": "1.100"}
+      ]
+    },
+    {
+      "file": "invoice_03_blueline_cleaning.pdf",
+      "supplier_name": "BlueLine Cleaning Wholesale",
+      "invoice_number": "BL-00944",
+      "invoice_date": "2026-11-05",
+      "subtotal": "36.900",
+      "tax": null,
+      "total": "36.900",
+      "items": [
+        {"product_name": "Floor Cleaner Lemon - 1 L", "supplier_sku": null, "barcode": "6251123400015", "quantity": "24", "unit_purchase_cost": "0.950"},
+        {"product_name": "Dish Soap - 750 ml", "supplier_sku": "BL-DIS-75", "barcode": null, "quantity": "12", "unit_purchase_cost": "0.800"},
+        {"product_name": "Microfiber Cloth - 40 x 40 cm", "supplier_sku": null, "barcode": null, "quantity": "10", "unit_purchase_cost": "0.450"}
+      ]
+    },
+    {
+      "file": "invoice_04_atlas_hardware_trading.pdf",
+      "supplier_name": "Atlas Hardware Trading",
+      "invoice_number": "AHT-5145",
+      "invoice_date": "2026-11-06",
+      "subtotal": "58.450",
+      "tax": null,
+      "total": "58.450",
+      "items": [
+        {"product_name": "LED Bulb - 9 W, E27", "supplier_sku": "AHT-L09", "barcode": null, "quantity": "30", "unit_purchase_cost": "1.100"},
+        {"product_name": "Electrical Tape - Black, 19 mm", "supplier_sku": null, "barcode": "6251123400022", "quantity": "20", "unit_purchase_cost": "0.350"},
+        {"product_name": "Cable Ties - 200 mm, pack of 100", "supplier_sku": "AHT-CT200", "barcode": null, "quantity": "5", "unit_purchase_cost": "2.250"},
+        {"product_name": "Utility Knife - retractable", "supplier_sku": null, "barcode": null, "quantity": "4", "unit_purchase_cost": "1.800"}
+      ]
+    },
+    {
+      "file": "invoice_05_valleypack_packaging.pdf",
+      "supplier_name": "ValleyPack Paper and Packaging",
+      "invoice_number": "VP-2026-118",
+      "invoice_date": "2026-11-07",
+      "subtotal": "82.200",
+      "tax": null,
+      "total": "82.200",
+      "items": [
+        {"product_name": "Corrugated Box - 30 x 20 x 15 cm", "supplier_sku": "VP-302015", "barcode": null, "quantity": "100", "unit_purchase_cost": "0.180"},
+        {"product_name": "Stretch Film - 50 cm, 2 kg", "supplier_sku": "VP-SF50", "barcode": null, "quantity": "15", "unit_purchase_cost": "3.200"},
+        {"product_name": "Packing Tape Clear - 48 mm x 100 m", "supplier_sku": null, "barcode": null, "quantity": "36", "unit_purchase_cost": "0.450"}
+      ]
+    },
+    {
+      "file": "invoice_06_skyline_electrical_scan.pdf",
+      "supplier_name": "Skyline Electrical Mart",
+      "invoice_number": "SEM-30018",
+      "invoice_date": "2026-11-08",
+      "subtotal": "96.000",
+      "tax": null,
+      "total": "96.000",
+      "items": [
+        {"product_name": "Extension Cord - 3 m, 4 sockets", "supplier_sku": "SEM-EXT3", "barcode": null, "quantity": "8", "unit_purchase_cost": "4.750"},
+        {"product_name": "LED Tube - 18 W, 120 cm", "supplier_sku": null, "barcode": "6251123400039", "quantity": "20", "unit_purchase_cost": "2.600"},
+        {"product_name": "Wall Plug - 13 A", "supplier_sku": null, "barcode": null, "quantity": "50", "unit_purchase_cost": "0.120"}
+      ]
+    },
+    {
+      "file": "invoice_07_petra_kitchen_scan.pdf",
+      "supplier_name": "Petra Kitchen Wholesale",
+      "invoice_number": "PKW-6507",
+      "invoice_date": "2026-11-09",
+      "subtotal": "77.800",
+      "tax": null,
+      "total": "77.800",
+      "items": [
+        {"product_name": "Stainless Steel Spoon Set - 6 pcs", "supplier_sku": "PK-SPS6", "barcode": null, "quantity": "12", "unit_purchase_cost": "2.200"},
+        {"product_name": "Food Storage Container - 1.2 L", "supplier_sku": null, "barcode": null, "quantity": "24", "unit_purchase_cost": "0.850"},
+        {"product_name": "Reusable Bottle - 750 ml", "supplier_sku": null, "barcode": "6251123400046", "quantity": "10", "unit_purchase_cost": "3.100"}
+      ]
+    },
+    {
+      "file": "invoice_08_greenleaf_stationery_scan.pdf",
+      "supplier_name": "GreenLeaf Stationery",
+      "invoice_number": "GLS-1702",
+      "invoice_date": "2026-11-10",
+      "subtotal": "116.200",
+      "tax": null,
+      "total": "116.200",
+      "items": [
+        {"product_name": "A4 Copy Paper - 80 gsm, 500 sheets", "supplier_sku": "GLS-PAP-A4", "barcode": null, "quantity": "40", "unit_purchase_cost": "2.100"},
+        {"product_name": "Permanent Marker - Black", "supplier_sku": "GL-MB01", "barcode": null, "quantity": "24", "unit_purchase_cost": "0.550"},
+        {"product_name": "Stapler - No. 10", "supplier_sku": null, "barcode": null, "quantity": "6", "unit_purchase_cost": "2.500"},
+        {"product_name": "Eraser - white, medium", "supplier_sku": "GL-ER20", "barcode": null, "quantity": "20", "unit_purchase_cost": "0.200"}
+      ]
+    },
+    {
+      "file": "invoice_09_amman_safety_scan.pdf",
+      "supplier_name": "Amman Safety and Workwear",
+      "invoice_number": "ASW-9086",
+      "invoice_date": "2026-11-11",
+      "subtotal": "112.500",
+      "tax": null,
+      "total": "112.500",
+      "items": [
+        {"product_name": "Safety Gloves - Nitrile, Size L", "supplier_sku": "ASW-G-L-L", "barcode": null, "quantity": "30", "unit_purchase_cost": "1.350"},
+        {"product_name": "High Visibility Vest - XL", "supplier_sku": null, "barcode": null, "quantity": "10", "unit_purchase_cost": "4.200"},
+        {"product_name": "Safety Goggles - Clear", "supplier_sku": "ASW-GG-01", "barcode": null, "quantity": "15", "unit_purchase_cost": "2.000"}
+      ]
+    },
+    {
+      "file": "invoice_10_sunrise_cafe_scan.pdf",
+      "supplier_name": "Sunrise Cafe Supply",
+      "invoice_number": "SCS-41129",
+      "invoice_date": "2026-11-12",
+      "subtotal": "88.050",
+      "tax": null,
+      "total": "88.050",
+      "items": [
+        {"product_name": "Espresso Cup - 80 ml, pack of 6", "supplier_sku": "SCS-CUP-80", "barcode": null, "quantity": "10", "unit_purchase_cost": "5.500"},
+        {"product_name": "Takeaway Lid - 90 mm, pack of 50", "supplier_sku": null, "barcode": null, "quantity": "12", "unit_purchase_cost": "1.400"},
+        {"product_name": "Paper Napkin - pack of 100", "supplier_sku": null, "barcode": "6251123400053", "quantity": "25", "unit_purchase_cost": "0.650"}
+      ]
+    }
+  ]
+}

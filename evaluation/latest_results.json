@@ -1,0 +1,2111 @@
+{
+  "run_utc": "2026-12-13T12:10:14.418128+00:00",
+  "model": "gpt-4o-mini",
+  "rag_enabled": false,
+  "tools": [
+    "find_supplier",
+    "find_product_by_barcode",
+    "find_supplier_product_code",
+    "find_product_by_exact_name",
+    "check_invoice_duplicate"
+  ],
+  "invoices": [
+    {
+      "file": "invoice_01_northstar_office_supply.pdf",
+      "ocr": {
+        "methods": [
+          "PDF text extraction"
+        ],
+        "unreadable_pages": [],
+        "invoice_number_visible": true,
+        "product_names_visible": 3,
+        "product_name_count": 3
+      },
+      "error": null,
+      "response_id": "resp_0105ff4a746c1e5b016b1e8b29253087d29838cf5c1a94f81e",
+      "tool_calls": [],
+      "validation_issues": [],
+      "proposal": {
+        "supplier_name": {
+          "value": "Northstar Office Supply",
+          "confidence": 1.0,
+          "evidence": "Northstar Office Supply                 INVOICE",
+          "page": 1
+        },
+        "invoice_number": {
+          "value": "NS-24001",
+          "confidence": 1.0,
+          "evidence": "Invoice Number: NS-24001",
+          "page": 1
+        },
+        "invoice_date": {
+          "value": "2026-11-03",
+          "confidence": 1.0,
+          "evidence": "Invoice Date:   03-Nov-2026",
+          "page": 1
+        },
+        "subtotal": {
+          "value": "43.000",
+          "confidence": 1.0,
+          "evidence": "Subtotal (JOD):              43.000",
+          "page": 1
+        },
+        "tax": null,
+        "total": {
+          "value": "43.000",
+          "confidence": 1.0,
+          "evidence": "Total Due (JOD):          43.000",
+          "page": 1
+        },
+        "items": [
+          {
+            "line_number": 1,
+            "product_name": {
+              "value": "Ballpoint Pen - Blue",
+              "confidence": 1.0,
+              "evidence": "Product Description                                               Qty          Unit Price",
+              "page": 1
+            },
+            "supplier_sku": {
+              "value": "NS-101",
+              "confidence": 1.0,
+              "evidence": "NS-101              Ballpoint Pen - Blue                                           48             0.250",
+              "page": 1
+            },
+            "barcode": {
+              "value": null,
+              "confidence": null,
+              "evidence": "",
+              "page": null
+            },
+            "quantity": {
+              "value": "48",
+              "confidence": 1.0,
+              "evidence": "48             0.250",
+              "page": 1
+            },
+            "unit_purchase_cost": {
+              "value": "0.250",
+              "confidence": 1.0,
+              "evidence": "0.250          12.000",
+              "page": 1
+            },
+            "match_type": "supplier_sku",
+            "matched_product_id": null
+          },
+          {
+            "line_number": 2,
+            "product_name": {
+              "value": "A5 Notebook - 80 Sheets",
+              "confidence": 1.0,
+              "evidence": "NS-207          A5 Notebook - 80 Sheets                                       20             1.250",
+              "page": 1
+            },
+            "supplier_sku": {
+              "value": "NS-207",
+              "confidence": 1.0,
+              "evidence": "NS-207          A5 Notebook - 80 Sheets                                       20             1.250",
+              "page": 1
+            },
+            "barcode": {
+              "value": null,
+              "confidence": null,
+              "evidence": "",
+              "page": null
+            },
+            "quantity": {
+              "value": "20",
+              "confidence": 1.0,
+              "evidence": "20             1.250",
+              "page": 1
+            },
+            "unit_purchase_cost": {
+              "value": "1.250",
+              "confidence": 1.0,
+              "evidence": "1.250          25.000",
+              "page": 1
+            },
+            "match_type": "supplier_sku",
+            "matched_product_id": null
+          },
+          {
+            "line_number": 3,
+            "product_name": {
+              "value": "Paper Clips - 33 mm",
+              "confidence": 1.0,
+              "evidence": " -                 Paper Clips - 33 mm                                           10             0.600",
+              "page": 1
+            },
+            "supplier_sku": {
+              "value": null,
+              "confidence": null,
+              "evidence": "",
+              "page": null
+            },
+            "barcode": {
+              "value": null,
+              "confidence": null,
+              "evidence": "",
+              "page": null
+            },
+            "quantity": {
+              "value": "10",
+              "confidence": 1.0,
+              "evidence": "10             0.600",
+              "page": 1
+            },
+            "unit_purchase_cost": {
+              "value": "0.600",
+              "confidence": 1.0,
+              "evidence": "0.600           6.000",
+              "page": 1
+            },
+            "match_type": "new",
+            "matched_product_id": null
+          }
+        ],
+        "issues": []
+      },
+      "score": {
+        "fields": {
+          "supplier_name": {
+            "correct": 1,
+            "total": 1
+          },
+          "invoice_number": {
+            "correct": 1,
+            "total": 1
+          },
+          "invoice_date": {
+            "correct": 1,
+            "total": 1
+          },
+          "subtotal": {
+            "correct": 1,
+            "total": 1
+          },
+          "tax": {
+            "correct": 1,
+            "total": 1
+          },
+          "total": {
+            "correct": 1,
+            "total": 1
+          },
+          "product_name": {
+            "correct": 3,
+            "total": 3
+          },
+          "supplier_sku": {
+            "correct": 3,
+            "total": 3
+          },
+          "barcode": {
+            "correct": 3,
+            "total": 3
+          },
+          "quantity": {
+            "correct": 3,
+            "total": 3
+          },
+          "unit_purchase_cost": {
+            "correct": 3,
+            "total": 3
+          }
+        },
+        "expected_line_count": 3,
+        "actual_line_count": 3,
+        "line_count_matches": true,
+        "complete_invoice_correct": true,
+        "mismatches": []
+      }
+    },
+    {
+      "file": "invoice_02_cedar_grove_foodservice.pdf",
+      "ocr": {
+        "methods": [
+          "PDF text extraction"
+        ],
+        "unreadable_pages": [],
+        "invoice_number_visible": true,
+        "product_names_visible": 4,
+        "product_name_count": 4
+      },
+      "error": null,
+      "response_id": "resp_0c6d831a5cbb2302016b1e8b34c26887d29f7a28193c4595bb",
+      "tool_calls": [],
+      "validation_issues": [],
+      "proposal": {
+        "supplier_name": {
+          "value": "Cedar Grove Foodservice",
+          "confidence": 1.0,
+          "evidence": "Cedar Grove Foodservice",
+          "page": 1
+        },
+        "invoice_number": {
+          "value": "CG-7782",
+          "confidence": 1.0,
+          "evidence": "Invoice Number: CG-7782",
+          "page": 1
+        },
+        "invoice_date": {
+          "value": "2026-11-04",
+          "confidence": 1.0,
+          "evidence": "Invoice Date:   2026/11/04",
+          "page": 1
+        },
+        "subtotal": {
+          "value": "60.200",
+          "confidence": 1.0,
+          "evidence": "Subtotal (JOD):              60.200",
+          "page": 1
+        },
+        "tax": null,
+        "total": {
+          "value": "60.200",
+          "confidence": 1.0,
+          "evidence": "Total Due (JOD):          60.200",
+          "page": 1
+        },
+        "items": [
+          {
+            "line_number": 1,
+            "product_name": {
+              "value": "White Sugar - 1 kg bag",
+              "confidence": 1.0,
+              "evidence": "White Sugar - 1 kg bag",
+              "page": 1
+            },
+            "supplier_sku": {
+              "value": "CG-SUG1",
+              "confidence": 1.0,
+              "evidence": "CG-SUG1",
+              "page": 1
+            },
+            "barcode": {
+              "value": null,
+              "confidence": null,
+              "evidence": "",
+              "page": null
+            },
+            "quantity": {
+              "value": "12",
+              "confidence": 1.0,
+              "evidence": "Quantity     Unit Cost (JOD)    Amount (JOD) 12",
+              "page": 1
+            },
+            "unit_purchase_cost": {
+              "value": "0.750",
+              "confidence": 1.0,
+              "evidence": "Unit Cost (JOD) 0.750",
+              "page": 1
+            },
+            "match_type": null,
+            "matched_product_id": null
+          },
+          {
+            "line_number": 2,
+            "product_name": {
+              "value": "Coffee Beans - 500 g",
+              "confidence": 1.0,
+              "evidence": "Coffee Beans - 500 g",
+              "page": 1
+            },
+            "supplier_sku": {
+              "value": "CG-CF50",
+              "confidence": 1.0,
+              "evidence": "CG-CF50",
+              "page": 1
+            },
+            "barcode": {
+              "value": null,
+              "confidence": null,
+              "evidence": "",
+              "page": null
+            },
+            "quantity": {
+              "value": "8",
+              "confidence": 1.0,
+              "evidence": "Quantity     Unit Cost (JOD)    Amount (JOD) 8",
+              "page": 1
+            },
+            "unit_purchase_cost": {
+              "value": "3.900",
+              "confidence": 1.0,
+              "evidence": "Unit Cost (JOD) 3.900",
+              "page": 1
+            },
+            "match_type": null,
+            "matched_product_id": null
+          },
+          {
+            "line_number": 3,
+            "product_name": {
+              "value": "Paper Cups - 8 oz, pack of 50",
+              "confidence": 1.0,
+              "evidence": "Paper Cups - 8 oz, pack of 50",
+              "page": 1
+            },
+            "supplier_sku": {
+              "value": "-",
+              "confidence": 1.0,
+              "evidence": "-                 Paper Cups - 8 oz, pack of 50",
+              "page": 1
+            },
+            "barcode": {
+              "value": null,
+              "confidence": null,
+              "evidence": "",
+              "page": null
+            },
+            "quantity": {
+              "value": "6",
+              "confidence": 1.0,
+              "evidence": "Quantity     Unit Cost (JOD)    Amount (JOD) 6",
+              "page": 1
+            },
+            "unit_purchase_cost": {
+              "value": "1.500",
+              "confidence": 1.0,
+              "evidence": "Unit Cost (JOD) 1.500",
+              "page": 1
+            },
+            "match_type": null,
+            "matched_product_id": null
+          },
+          {
+            "line_number": 4,
+            "product_name": {
+              "value": "Black Tea - 20 bags",
+              "confidence": 1.0,
+              "evidence": "Black Tea - 20 bags",
+              "page": 1
+            },
+            "supplier_sku": {
+              "value": "CG-TEA20",
+              "confidence": 1.0,
+              "evidence": "CG-TEA20",
+              "page": 1
+            },
+            "barcode": {
+              "value": null,
+              "confidence": null,
+              "evidence": "",
+              "page": null
+            },
+            "quantity": {
+              "value": "10",
+              "confidence": 1.0,
+              "evidence": "Quantity     Unit Cost (JOD)    Amount (JOD) 10",
+              "page": 1
+            },
+            "unit_purchase_cost": {
+              "value": "1.100",
+              "confidence": 1.0,
+              "evidence": "Unit Cost (JOD) 1.100",
+              "page": 1
+            },
+            "match_type": null,
+            "matched_product_id": null
+          }
+        ],
+        "issues": []
+      },
+      "score": {
+        "fields": {
+          "supplier_name": {
+            "correct": 1,
+            "total": 1
+          },
+          "invoice_number": {
+            "correct": 1,
+            "total": 1
+          },
+          "invoice_date": {
+            "correct": 1,
+            "total": 1
+          },
+          "subtotal": {
+            "correct": 1,
+            "total": 1
+          },
+          "tax": {
+            "correct": 1,
+            "total": 1
+          },
+          "total": {
+            "correct": 1,
+            "total": 1
+          },
+          "product_name": {
+            "correct": 4,
+            "total": 4
+          },
+          "supplier_sku": {
+            "correct": 3,
+            "total": 4
+          },
+          "barcode": {
+            "correct": 4,
+            "total": 4
+          },
+          "quantity": {
+            "correct": 4,
+            "total": 4
+          },
+          "unit_purchase_cost": {
+            "correct": 4,
+            "total": 4
+          }
+        },
+        "expected_line_count": 4,
+        "actual_line_count": 4,
+        "line_count_matches": true,
+        "complete_invoice_correct": false,
+        "mismatches": [
+          {
+            "location": "line 3",
+            "field": "supplier_sku",
+            "expected": null,
+            "actual": "-"
+          }
+        ]
+      }
+    },
+    {
+      "file": "invoice_03_blueline_cleaning.pdf",
+      "ocr": {
+        "methods": [
+          "PDF text extraction"
+        ],
+        "unreadable_pages": [],
+        "invoice_number_visible": true,
+        "product_names_visible": 3,
+        "product_name_count": 3
+      },
+      "error": null,
+      "response_id": "resp_01d6ddb14291b77c016b1e8b3d929087d288107cc89e46c614",
+      "tool_calls": [],
+      "validation_issues": [],
+      "proposal": {
+        "supplier_name": {
+          "value": "BlueLine Cleaning Wholesale",
+          "confidence": 1.0,
+          "evidence": "BlueLine Cleaning Wholesale",
+          "page": 1
+        },
+        "invoice_number": {
+          "value": "BL-00944",
+          "confidence": 1.0,
+          "evidence": "Invoice Number:  BL-00944",
+          "page": 1
+        },
+        "invoice_date": {
+          "value": "2026-05-11",
+          "confidence": 1.0,
+          "evidence": "Invoice Date:   05/11/2026",
+          "page": 1
+        },
+        "subtotal": {
+          "value": "36.900",
+          "confidence": 1.0,
+          "evidence": "Subtotal (JOD):              36.900",
+          "page": 1
+        },
+        "tax": null,
+        "total": {
+          "value": "36.900",
+          "confidence": 1.0,
+          "evidence": "Total Due (JOD):          36.900",
+          "page": 1
+        },
+        "items": [
+          {
+            "line_number": 1,
+            "product_name": {
+              "value": "Floor Cleaner Lemon - 1 L",
+              "confidence": 1.0,
+              "evidence": "Floor Cleaner Lemon - 1 L",
+              "page": 1
+            },
+            "supplier_sku": {
+              "value": "BL-DIS-75",
+              "confidence": null,
+              "evidence": "Code / Barcode    Goods",
+              "page": 1
+            },
+            "barcode": {
+              "value": "6251123400015",
+              "confidence": 1.0,
+              "evidence": "6251123400015",
+              "page": 1
+            },
+            "quantity": {
+              "value": "24",
+              "confidence": 1.0,
+              "evidence": "Units         Cost Each              Total\n 6251123400015    Floor Cleaner Lemon - 1 L                                      24",
+              "page": 1
+            },
+            "unit_purchase_cost": {
+              "value": "0.950",
+              "confidence": 1.0,
+              "evidence": "Cost Each              Total\n 6251123400015    Floor Cleaner Lemon - 1 L                                      24             0.950",
+              "page": 1
+            },
+            "match_type": "barcode",
+            "matched_product_id": null
+          },
+          {
+            "line_number": 2,
+            "product_name": {
+              "value": "Dish Soap - 750 ml",
+              "confidence": 1.0,
+              "evidence": "Dish Soap - 750 ml",
+              "page": 1
+            },
+            "supplier_sku": {
+              "value": "BL-DIS-75",
+              "confidence": 1.0,
+              "evidence": "BL-DIS-75         Dish Soap - 750 ml",
+              "page": 1
+            },
+            "barcode": {
+              "value": null,
+              "confidence": null,
+              "evidence": "-",
+              "page": 1
+            },
+            "quantity": {
+              "value": "12",
+              "confidence": 1.0,
+              "evidence": "12             0.800           9.600",
+              "page": 1
+            },
+            "unit_purchase_cost": {
+              "value": "0.800",
+              "confidence": 1.0,
+              "evidence": "Cost Each              Total\n BL-DIS-75         Dish Soap - 750 ml                                            12             0.800",
+              "page": 1
+            },
+            "match_type": "supplier_sku",
+            "matched_product_id": null
+          },
+          {
+            "line_number": 3,
+            "product_name": {
+              "value": "Microfiber Cloth - 40 x 40 cm",
+              "confidence": 1.0,
+              "evidence": "Microfiber Cloth - 40 x 40 cm",
+              "page": 1
+            },
+            "supplier_sku": {
+              "value": null,
+              "confidence": null,
+              "evidence": "-",
+              "page": 1
+            },
+            "barcode": {
+              "value": null,
+              "confidence": null,
+              "evidence": "-",
+              "page": 1
+            },
+            "quantity": {
+              "value": "10",
+              "confidence": 1.0,
+              "evidence": "10             0.450           4.500",
+              "page": 1
+            },
+            "unit_purchase_cost": {
+              "value": "0.450",
+              "confidence": 1.0,
+              "evidence": "Cost Each              Total\n  -                    Microfiber Cloth - 40 x 40 cm                                    10             0.450",
+              "page": 1
+            },
+            "match_type": "new",
+            "matched_product_id": null
+          }
+        ],
+        "issues": []
+      },
+      "score": {
+        "fields": {
+          "supplier_name": {
+            "correct": 1,
+            "total": 1
+          },
+          "invoice_number": {
+            "correct": 1,
+            "total": 1
+          },
+          "invoice_date": {
+            "correct": 0,
+            "total": 1
+          },
+          "subtotal": {
+            "correct": 1,
+            "total": 1
+          },
+          "tax": {
+            "correct": 1,
+            "total": 1
+          },
+          "total": {
+            "correct": 1,
+            "total": 1
+          },
+          "product_name": {
+            "correct": 3,
+            "total": 3
+          },
+          "supplier_sku": {
+            "correct": 2,
+            "total": 3
+          },
+          "barcode": {
+            "correct": 3,
+            "total": 3
+          },
+          "quantity": {
+            "correct": 3,
+            "total": 3
+          },
+          "unit_purchase_cost": {
+            "correct": 3,
+            "total": 3
+          }
+        },
+        "expected_line_count": 3,
+        "actual_line_count": 3,
+        "line_count_matches": true,
+        "complete_invoice_correct": false,
+        "mismatches": [
+          {
+            "location": "header",
+            "field": "invoice_date",
+            "expected": "2026-11-05",
+            "actual": "2026-05-11"
+          },
+          {
+            "location": "line 1",
+            "field": "supplier_sku",
+            "expected": null,
+            "actual": "BL-DIS-75"
+          }
+        ]
+      }
+    },
+    {
+      "file": "invoice_04_atlas_hardware_trading.pdf",
+      "ocr": {
+        "methods": [
+          "PDF text extraction"
+        ],
+        "unreadable_pages": [],
+        "invoice_number_visible": true,
+        "product_names_visible": 4,
+        "product_name_count": 4
+      },
+      "error": null,
+      "response_id": "resp_0f0b855541a1c325016b1e8b49247087d2b78c9f0de93b8ef1",
+      "tool_calls": [],
+      "validation_issues": [],
+      "proposal": {
+        "supplier_name": {
+          "value": "Atlas Hardware Trading",
+          "confidence": 1.0,
+          "evidence": "Supplier name on the invoice header.",
+          "page": 1
+        },
+        "invoice_number": {
+          "value": "AHT-5145",
+          "confidence": 1.0,
+          "evidence": "Invoice Number: AHT-5145",
+          "page": 1
+        },
+        "invoice_date": {
+          "value": "2026-11-06",
+          "confidence": 1.0,
+          "evidence": "Invoice Date:  6 Nov 2026",
+          "page": 1
+        },
+        "subtotal": {
+          "value": "58.450",
+          "confidence": 1.0,
+          "evidence": "Subtotal (JOD):              58.450",
+          "page": 1
+        },
+        "tax": null,
+        "total": {
+          "value": "58.450",
+          "confidence": 1.0,
+          "evidence": "Total Due (JOD):          58.450",
+          "page": 1
+        },
+        "items": [
+          {
+            "line_number": 1,
+            "product_name": {
+              "value": "LED Bulb - 9 W, E27",
+              "confidence": 1.0,
+              "evidence": "Item Details: LED Bulb - 9 W, E27",
+              "page": 1
+            },
+            "supplier_sku": {
+              "value": "AHT-L09",
+              "confidence": 1.0,
+              "evidence": "Product Code: AHT-L09",
+              "page": 1
+            },
+            "barcode": {
+              "value": null,
+              "confidence": null,
+              "evidence": "",
+              "page": null
+            },
+            "quantity": {
+              "value": "30",
+              "confidence": 1.0,
+              "evidence": "Qty: 30",
+              "page": 1
+            },
+            "unit_purchase_cost": {
+              "value": "1.100",
+              "confidence": 1.0,
+              "evidence": "Price Each: 1.100",
+              "page": 1
+            },
+            "match_type": null,
+            "matched_product_id": null
+          },
+          {
+            "line_number": 2,
+            "product_name": {
+              "value": "Electrical Tape - Black, 19 mm",
+              "confidence": 1.0,
+              "evidence": "Item Details: Electrical Tape - Black, 19 mm",
+              "page": 1
+            },
+            "supplier_sku": {
+              "value": "6251123400022",
+              "confidence": 1.0,
+              "evidence": "Barcode: 6251123400022",
+              "page": 1
+            },
+            "barcode": {
+              "value": "6251123400022",
+              "confidence": 1.0,
+              "evidence": "6251123400022",
+              "page": 1
+            },
+            "quantity": {
+              "value": "20",
+              "confidence": 1.0,
+              "evidence": "Qty: 20",
+              "page": 1
+            },
+            "unit_purchase_cost": {
+              "value": "0.350",
+              "confidence": 1.0,
+              "evidence": "Price Each: 0.350",
+              "page": 1
+            },
+            "match_type": null,
+            "matched_product_id": null
+          },
+          {
+            "line_number": 3,
+            "product_name": {
+              "value": "Cable Ties - 200 mm, pack of 100",
+              "confidence": 1.0,
+              "evidence": "Item Details: Cable Ties - 200 mm, pack of 100",
+              "page": 1
+            },
+            "supplier_sku": {
+              "value": "AHT-CT200",
+              "confidence": 1.0,
+              "evidence": "Product Code: AHT-CT200",
+              "page": 1
+            },
+            "barcode": {
+              "value": null,
+              "confidence": null,
+              "evidence": "",
+              "page": null
+            },
+            "quantity": {
+              "value": "5",
+              "confidence": 1.0,
+              "evidence": "Qty: 5",
+              "page": 1
+            },
+            "unit_purchase_cost": {
+              "value": "2.250",
+              "confidence": 1.0,
+              "evidence": "Price Each: 2.250",
+              "page": 1
+            },
+            "match_type": null,
+            "matched_product_id": null
+          },
+          {
+            "line_number": 4,
+            "product_name": {
+              "value": "Utility Knife - retractable",
+              "confidence": 1.0,
+              "evidence": "Item Details: Utility Knife - retractable",
+              "page": 1
+            },
+            "supplier_sku": {
+              "value": "-",
+              "confidence": 1.0,
+              "evidence": "Product Code: -",
+              "page": 1
+            },
+            "barcode": {
+              "value": null,
+              "confidence": null,
+              "evidence": "",
+              "page": null
+            },
+            "quantity": {
+              "value": "4",
+              "confidence": 1.0,
+              "evidence": "Qty: 4",
+              "page": 1
+            },
+            "unit_purchase_cost": {
+              "value": "1.800",
+              "confidence": 1.0,
+              "evidence": "Price Each: 1.800",
+              "page": 1
+            },
+            "match_type": null,
+            "matched_product_id": null
+          }
+        ],
+        "issues": []
+      },
+      "score": {
+        "fields": {
+          "supplier_name": {
+            "correct": 1,
+            "total": 1
+          },
+          "invoice_number": {
+            "correct": 1,
+            "total": 1
+          },
+          "invoice_date": {
+            "correct": 1,
+            "total": 1
+          },
+          "subtotal": {
+            "correct": 1,
+            "total": 1
+          },
+          "tax": {
+            "correct": 1,
+            "total": 1
+          },
+          "total": {
+            "correct": 1,
+            "total": 1
+          },
+          "product_name": {
+            "correct": 4,
+            "total": 4
+          },
+          "supplier_sku": {
+            "correct": 2,
+            "total": 4
+          },
+          "barcode": {
+            "correct": 4,
+            "total": 4
+          },
+          "quantity": {
+            "correct": 4,
+            "total": 4
+          },
+          "unit_purchase_cost": {
+            "correct": 4,
+            "total": 4
+          }
+        },
+        "expected_line_count": 4,
+        "actual_line_count": 4,
+        "line_count_matches": true,
+        "complete_invoice_correct": false,
+        "mismatches": [
+          {
+            "location": "line 2",
+            "field": "supplier_sku",
+            "expected": null,
+            "actual": "6251123400022"
+          },
+          {
+            "location": "line 4",
+            "field": "supplier_sku",
+            "expected": null,
+            "actual": "-"
+          }
+        ]
+      }
+    },
+    {
+      "file": "invoice_05_valleypack_packaging.pdf",
+      "ocr": {
+        "methods": [
+          "PDF text extraction"
+        ],
+        "unreadable_pages": [],
+        "invoice_number_visible": true,
+        "product_names_visible": 3,
+        "product_name_count": 3
+      },
+      "error": null,
+      "response_id": "resp_0f7cb126b7abf954016b1e8b53bbb087d2860a612f65fb37f7",
+      "tool_calls": [],
+      "validation_issues": [],
+      "proposal": {
+        "supplier_name": {
+          "value": "ValleyPack Paper and Packaging",
+          "confidence": 0.95,
+          "evidence": "ValleyPack Paper and Packaging",
+          "page": 1
+        },
+        "invoice_number": {
+          "value": "VP-2026-118",
+          "confidence": 0.95,
+          "evidence": "Invoice Number:  VP-2026-118",
+          "page": 1
+        },
+        "invoice_date": {
+          "value": "2026-11-07",
+          "confidence": 0.95,
+          "evidence": "Invoice Date:   2026-11-07",
+          "page": 1
+        },
+        "subtotal": {
+          "value": "82.200",
+          "confidence": 0.95,
+          "evidence": "Subtotal (JOD):              82.200",
+          "page": 1
+        },
+        "tax": null,
+        "total": {
+          "value": "82.200",
+          "confidence": 0.95,
+          "evidence": "Total Due (JOD):          82.200",
+          "page": 1
+        },
+        "items": [
+          {
+            "line_number": 1,
+            "product_name": {
+              "value": "Corrugated Box - 30 x 20 x 15 cm",
+              "confidence": 0.95,
+              "evidence": "Corrugated Box - 30 x 20 x 15 cm",
+              "page": 1
+            },
+            "supplier_sku": {
+              "value": "VP-302015",
+              "confidence": 0.95,
+              "evidence": "VP-302015",
+              "page": 1
+            },
+            "barcode": {
+              "value": null,
+              "confidence": null,
+              "evidence": "",
+              "page": null
+            },
+            "quantity": {
+              "value": "100",
+              "confidence": 0.95,
+              "evidence": "QTY       100",
+              "page": 1
+            },
+            "unit_purchase_cost": {
+              "value": "0.180",
+              "confidence": 0.95,
+              "evidence": "JOD / Unit      0.180",
+              "page": 1
+            },
+            "match_type": "supplier_sku",
+            "matched_product_id": null
+          },
+          {
+            "line_number": 2,
+            "product_name": {
+              "value": "Stretch Film - 50 cm, 2 kg",
+              "confidence": 0.95,
+              "evidence": "Stretch Film - 50 cm, 2 kg",
+              "page": 1
+            },
+            "supplier_sku": {
+              "value": "VP-SF50",
+              "confidence": 0.95,
+              "evidence": "VP-SF50",
+              "page": 1
+            },
+            "barcode": {
+              "value": null,
+              "confidence": null,
+              "evidence": "",
+              "page": null
+            },
+            "quantity": {
+              "value": "15",
+              "confidence": 0.95,
+              "evidence": "QTY       15",
+              "page": 1
+            },
+            "unit_purchase_cost": {
+              "value": "3.200",
+              "confidence": 0.95,
+              "evidence": "JOD / Unit      3.200",
+              "page": 1
+            },
+            "match_type": "supplier_sku",
+            "matched_product_id": null
+          },
+          {
+            "line_number": 3,
+            "product_name": {
+              "value": "Packing Tape Clear - 48 mm x 100 m",
+              "confidence": 0.95,
+              "evidence": "Packing Tape Clear - 48 mm x 100 m",
+              "page": 1
+            },
+            "supplier_sku": {
+              "value": "-",
+              "confidence": 0.0,
+              "evidence": "-",
+              "page": 1
+            },
+            "barcode": {
+              "value": null,
+              "confidence": null,
+              "evidence": "",
+              "page": null
+            },
+            "quantity": {
+              "value": "36",
+              "confidence": 0.95,
+              "evidence": "QTY       36",
+              "page": 1
+            },
+            "unit_purchase_cost": {
+              "value": "0.450",
+              "confidence": 0.95,
+              "evidence": "JOD / Unit      0.450",
+              "page": 1
+            },
+            "match_type": "new",
+            "matched_product_id": null
+          }
+        ],
+        "issues": []
+      },
+      "score": {
+        "fields": {
+          "supplier_name": {
+            "correct": 1,
+            "total": 1
+          },
+          "invoice_number": {
+            "correct": 1,
+            "total": 1
+          },
+          "invoice_date": {
+            "correct": 1,
+            "total": 1
+          },
+          "subtotal": {
+            "correct": 1,
+            "total": 1
+          },
+          "tax": {
+            "correct": 1,
+            "total": 1
+          },
+          "total": {
+            "correct": 1,
+            "total": 1
+          },
+          "product_name": {
+            "correct": 3,
+            "total": 3
+          },
+          "supplier_sku": {
+            "correct": 2,
+            "total": 3
+          },
+          "barcode": {
+            "correct": 3,
+            "total": 3
+          },
+          "quantity": {
+            "correct": 3,
+            "total": 3
+          },
+          "unit_purchase_cost": {
+            "correct": 3,
+            "total": 3
+          }
+        },
+        "expected_line_count": 3,
+        "actual_line_count": 3,
+        "line_count_matches": true,
+        "complete_invoice_correct": false,
+        "mismatches": [
+          {
+            "location": "line 3",
+            "field": "supplier_sku",
+            "expected": null,
+            "actual": "-"
+          }
+        ]
+      }
+    },
+    {
+      "file": "invoice_06_skyline_electrical_scan.pdf",
+      "ocr": {
+        "methods": [
+          "Tesseract OCR"
+        ],
+        "unreadable_pages": [],
+        "invoice_number_visible": true,
+        "product_names_visible": 1,
+        "product_name_count": 3
+      },
+      "error": "OpenAI invoice extraction failed. Check the API key, model, and network.",
+      "response_id": null,
+      "tool_calls": [],
+      "validation_issues": [],
+      "proposal": null,
+      "score": {
+        "fields": {
+          "supplier_name": {
+            "correct": 0,
+            "total": 1
+          },
+          "invoice_number": {
+            "correct": 0,
+            "total": 1
+          },
+          "invoice_date": {
+            "correct": 0,
+            "total": 1
+          },
+          "subtotal": {
+            "correct": 0,
+            "total": 1
+          },
+          "tax": {
+            "correct": 0,
+            "total": 1
+          },
+          "total": {
+            "correct": 0,
+            "total": 1
+          },
+          "product_name": {
+            "correct": 0,
+            "total": 3
+          },
+          "supplier_sku": {
+            "correct": 0,
+            "total": 3
+          },
+          "barcode": {
+            "correct": 0,
+            "total": 3
+          },
+          "quantity": {
+            "correct": 0,
+            "total": 3
+          },
+          "unit_purchase_cost": {
+            "correct": 0,
+            "total": 3
+          }
+        },
+        "expected_line_count": 3,
+        "actual_line_count": 0,
+        "line_count_matches": false,
+        "complete_invoice_correct": false,
+        "mismatches": [
+          {
+            "location": "header",
+            "field": "supplier_name",
+            "expected": "Skyline Electrical Mart",
+            "actual": null
+          },
+          {
+            "location": "header",
+            "field": "invoice_number",
+            "expected": "SEM-30018",
+            "actual": null
+          },
+          {
+            "location": "header",
+            "field": "invoice_date",
+            "expected": "2026-11-08",
+            "actual": null
+          },
+          {
+            "location": "header",
+            "field": "subtotal",
+            "expected": "96.000",
+            "actual": null
+          },
+          {
+            "location": "header",
+            "field": "tax",
+            "expected": null,
+            "actual": null
+          },
+          {
+            "location": "header",
+            "field": "total",
+            "expected": "96.000",
+            "actual": null
+          },
+          {
+            "location": "line 1",
+            "field": "product_name",
+            "expected": "Extension Cord - 3 m, 4 sockets",
+            "actual": null
+          },
+          {
+            "location": "line 1",
+            "field": "supplier_sku",
+            "expected": "SEM-EXT3",
+            "actual": null
+          },
+          {
+            "location": "line 1",
+            "field": "barcode",
+            "expected": null,
+            "actual": null
+          },
+          {
+            "location": "line 1",
+            "field": "quantity",
+            "expected": "8",
+            "actual": null
+          },
+          {
+            "location": "line 1",
+            "field": "unit_purchase_cost",
+            "expected": "4.750",
+            "actual": null
+          },
+          {
+            "location": "line 2",
+            "field": "product_name",
+            "expected": "LED Tube - 18 W, 120 cm",
+            "actual": null
+          },
+          {
+            "location": "line 2",
+            "field": "supplier_sku",
+            "expected": null,
+            "actual": null
+          },
+          {
+            "location": "line 2",
+            "field": "barcode",
+            "expected": "6251123400039",
+            "actual": null
+          },
+          {
+            "location": "line 2",
+            "field": "quantity",
+            "expected": "20",
+            "actual": null
+          },
+          {
+            "location": "line 2",
+            "field": "unit_purchase_cost",
+            "expected": "2.600",
+            "actual": null
+          },
+          {
+            "location": "line 3",
+            "field": "product_name",
+            "expected": "Wall Plug - 13 A",
+            "actual": null
+          },
+          {
+            "location": "line 3",
+            "field": "supplier_sku",
+            "expected": null,
+            "actual": null
+          },
+          {
+            "location": "line 3",
+            "field": "barcode",
+            "expected": null,
+            "actual": null
+          },
+          {
+            "location": "line 3",
+            "field": "quantity",
+            "expected": "50",
+            "actual": null
+          },
+          {
+            "location": "line 3",
+            "field": "unit_purchase_cost",
+            "expected": "0.120",
+            "actual": null
+          }
+        ]
+      }
+    },
+    {
+      "file": "invoice_07_petra_kitchen_scan.pdf",
+      "ocr": {
+        "methods": [
+          "Tesseract OCR"
+        ],
+        "unreadable_pages": [],
+        "invoice_number_visible": true,
+        "product_names_visible": 3,
+        "product_name_count": 3
+      },
+      "error": null,
+      "response_id": "resp_033ac02440e5a0b1016b1e8b5ee4c087d29c301875b84d325d",
+      "tool_calls": [],
+      "validation_issues": [],
+      "proposal": {
+        "supplier_name": {
+          "value": "Petra Kitchen Wholesale",
+          "confidence": 1.0,
+          "evidence": "Petra Kitchen Wholesale",
+          "page": 1
+        },
+        "invoice_number": {
+          "value": "PKW-6507",
+          "confidence": 1.0,
+          "evidence": "Invoice Number:  PKW-6507",
+          "page": 1
+        },
+        "invoice_date": {
+          "value": "2026-11-09",
+          "confidence": 1.0,
+          "evidence": "Invoice Date:   09/11/2026",
+          "page": 1
+        },
+        "subtotal": {
+          "value": "77.800",
+          "confidence": 1.0,
+          "evidence": "Subtotal (JOD):               77.800",
+          "page": 1
+        },
+        "tax": null,
+        "total": {
+          "value": "77.800",
+          "confidence": 1.0,
+          "evidence": "Total Due (JOD):           77.800",
+          "page": 1
+        },
+        "items": [
+          {
+            "line_number": 1,
+            "product_name": {
+              "value": "Stainless Steel Spoon Set- 6 pcs",
+              "confidence": 1.0,
+              "evidence": "Stainless Steel Spoon Set- 6 pcs",
+              "page": 1
+            },
+            "supplier_sku": {
+              "value": "PK-SPS6",
+              "confidence": 1.0,
+              "evidence": "PK-SPS6",
+              "page": 1
+            },
+            "barcode": {
+              "value": null,
+              "confidence": null,
+              "evidence": "",
+              "page": null
+            },
+            "quantity": {
+              "value": "12",
+              "confidence": 1.0,
+              "evidence": "Quantity     Unit Cost (JOD)",
+              "page": 1
+            },
+            "unit_purchase_cost": {
+              "value": "2.200",
+              "confidence": 1.0,
+              "evidence": "Unit Cost (JOD)    Amount (JOD)",
+              "page": 1
+            },
+            "match_type": null,
+            "matched_product_id": null
+          },
+          {
+            "line_number": 2,
+            "product_name": {
+              "value": "Food Storage Container  - 1.2 L",
+              "confidence": 1.0,
+              "evidence": "Food Storage Container  - 1.2 L",
+              "page": 1
+            },
+            "supplier_sku": {
+              "value": null,
+              "confidence": null,
+              "evidence": "",
+              "page": null
+            },
+            "barcode": {
+              "value": null,
+              "confidence": null,
+              "evidence": "",
+              "page": null
+            },
+            "quantity": {
+              "value": "24",
+              "confidence": 1.0,
+              "evidence": "Quantity     Unit Cost (JOD)    Amount (JOD)",
+              "page": 1
+            },
+            "unit_purchase_cost": {
+              "value": "0.850",
+              "confidence": 1.0,
+              "evidence": "Unit Cost (JOD)    Amount (JOD)",
+              "page": 1
+            },
+            "match_type": null,
+            "matched_product_id": null
+          },
+          {
+            "line_number": 3,
+            "product_name": {
+              "value": "Reusable Bottle  - 750 ml",
+              "confidence": 1.0,
+              "evidence": "Reusable Bottle  - 750 ml",
+              "page": 1
+            },
+            "supplier_sku": {
+              "value": null,
+              "confidence": null,
+              "evidence": "",
+              "page": null
+            },
+            "barcode": {
+              "value": "6251123400046",
+              "confidence": 1.0,
+              "evidence": "6251123400046    Reusable Bottle  - 750 ml",
+              "page": 1
+            },
+            "quantity": {
+              "value": "10",
+              "confidence": 1.0,
+              "evidence": "Quantity     Unit Cost (JOD)    Amount (JOD)",
+              "page": 1
+            },
+            "unit_purchase_cost": {
+              "value": "3.100",
+              "confidence": 1.0,
+              "evidence": "Unit Cost (JOD)    Amount (JOD)",
+              "page": 1
+            },
+            "match_type": null,
+            "matched_product_id": null
+          }
+        ],
+        "issues": []
+      },
+      "score": {
+        "fields": {
+          "supplier_name": {
+            "correct": 1,
+            "total": 1
+          },
+          "invoice_number": {
+            "correct": 1,
+            "total": 1
+          },
+          "invoice_date": {
+            "correct": 1,
+            "total": 1
+          },
+          "subtotal": {
+            "correct": 1,
+            "total": 1
+          },
+          "tax": {
+            "correct": 1,
+            "total": 1
+          },
+          "total": {
+            "correct": 1,
+            "total": 1
+          },
+          "product_name": {
+            "correct": 3,
+            "total": 3
+          },
+          "supplier_sku": {
+            "correct": 3,
+            "total": 3
+          },
+          "barcode": {
+            "correct": 3,
+            "total": 3
+          },
+          "quantity": {
+            "correct": 3,
+            "total": 3
+          },
+          "unit_purchase_cost": {
+            "correct": 3,
+            "total": 3
+          }
+        },
+        "expected_line_count": 3,
+        "actual_line_count": 3,
+        "line_count_matches": true,
+        "complete_invoice_correct": true,
+        "mismatches": []
+      }
+    },
+    {
+      "file": "invoice_08_greenleaf_stationery_scan.pdf",
+      "ocr": {
+        "methods": [
+          "Tesseract OCR"
+        ],
+        "unreadable_pages": [],
+        "invoice_number_visible": false,
+        "product_names_visible": 4,
+        "product_name_count": 4
+      },
+      "error": null,
+      "response_id": "resp_0216190d48b5d80b016b1e8b66ca9c87d2becdd703c99bda0f",
+      "tool_calls": [],
+      "validation_issues": [],
+      "proposal": {
+        "supplier_name": {
+          "value": "GreenLeaf Stationery",
+          "confidence": 0.95,
+          "evidence": "GreenLeaf Stationery.",
+          "page": 1
+        },
+        "invoice_number": {
+          "value": "GLS-1702",
+          "confidence": 0.95,
+          "evidence": "Invoice Number:  GLS-1 702",
+          "page": 1
+        },
+        "invoice_date": {
+          "value": "2026-11-10",
+          "confidence": 0.95,
+          "evidence": "Invoice Date:   10 Nov 2026",
+          "page": 1
+        },
+        "subtotal": {
+          "value": "116.200",
+          "confidence": 0.95,
+          "evidence": "Subtotal (JOD):             116.200",
+          "page": 1
+        },
+        "tax": null,
+        "total": {
+          "value": "116.200",
+          "confidence": 0.95,
+          "evidence": "Total Due (JOD):         116.200",
+          "page": 1
+        },
+        "items": [
+          {
+            "line_number": 1,
+            "product_name": {
+              "value": "A4 Copy Paper - 80 gsm, 500 sheets",
+              "confidence": 0.95,
+              "evidence": "A4 Copy Paper - 80 gsm, 500 sheets",
+              "page": 1
+            },
+            "supplier_sku": {
+              "value": "GLS-PAP-A4",
+              "confidence": 0.95,
+              "evidence": "GLS-PAP-A4",
+              "page": 1
+            },
+            "barcode": {
+              "value": null,
+              "confidence": null,
+              "evidence": "",
+              "page": null
+            },
+            "quantity": {
+              "value": "40",
+              "confidence": 0.95,
+              "evidence": "40",
+              "page": 1
+            },
+            "unit_purchase_cost": {
+              "value": "2.100",
+              "confidence": 0.95,
+              "evidence": "2.100",
+              "page": 1
+            },
+            "match_type": "supplier_sku",
+            "matched_product_id": null
+          },
+          {
+            "line_number": 2,
+            "product_name": {
+              "value": "Permanent Marker  - Black",
+              "confidence": 0.95,
+              "evidence": "Permanent Marker  - Black",
+              "page": 1
+            },
+            "supplier_sku": {
+              "value": "GL-MBO1",
+              "confidence": 0.95,
+              "evidence": "GL-MBO1",
+              "page": 1
+            },
+            "barcode": {
+              "value": null,
+              "confidence": null,
+              "evidence": "",
+              "page": null
+            },
+            "quantity": {
+              "value": "24",
+              "confidence": 0.95,
+              "evidence": "24",
+              "page": 1
+            },
+            "unit_purchase_cost": {
+              "value": "0.550",
+              "confidence": 0.95,
+              "evidence": "0.550",
+              "page": 1
+            },
+            "match_type": "supplier_sku",
+            "matched_product_id": null
+          },
+          {
+            "line_number": 3,
+            "product_name": {
+              "value": "Stapler -No.10",
+              "confidence": 0.95,
+              "evidence": "Stapler -No.10",
+              "page": 1
+            },
+            "supplier_sku": {
+              "value": null,
+              "confidence": null,
+              "evidence": "",
+              "page": null
+            },
+            "barcode": {
+              "value": null,
+              "confidence": null,
+              "evidence": "",
+              "page": null
+            },
+            "quantity": {
+              "value": "6",
+              "confidence": 0.95,
+              "evidence": "6",
+              "page": 1
+            },
+            "unit_purchase_cost": {
+              "value": "2.500",
+              "confidence": 0.95,
+              "evidence": "2.500",
+              "page": 1
+            },
+            "match_type": "new",
+            "matched_product_id": null
+          },
+          {
+            "line_number": 4,
+            "product_name": {
+              "value": "Eraser- white, medium",
+              "confidence": 0.95,
+              "evidence": "Eraser- white, medium",
+              "page": 1
+            },
+            "supplier_sku": {
+              "value": "GL-ER20",
+              "confidence": 0.95,
+              "evidence": "GL-ER20",
+              "page": 1
+            },
+            "barcode": {
+              "value": null,
+              "confidence": null,
+              "evidence": "",
+              "page": null
+            },
+            "quantity": {
+              "value": "20",
+              "confidence": 0.95,
+              "evidence": "20",
+              "page": 1
+            },
+            "unit_purchase_cost": {
+              "value": "0.200",
+              "confidence": 0.95,
+              "evidence": "0.200",
+              "page": 1
+            },
+            "match_type": "supplier_sku",
+            "matched_product_id": null
+          }
+        ],
+        "issues": []
+      },
+      "score": {
+        "fields": {
+          "supplier_name": {
+            "correct": 1,
+            "total": 1
+          },
+          "invoice_number": {
+            "correct": 1,
+            "total": 1
+          },
+          "invoice_date": {
+            "correct": 1,
+            "total": 1
+          },
+          "subtotal": {
+            "correct": 1,
+            "total": 1
+          },
+          "tax": {
+            "correct": 1,
+            "total": 1
+          },
+          "total": {
+            "correct": 1,
+            "total": 1
+          },
+          "product_name": {
+            "correct": 4,
+            "total": 4
+          },
+          "supplier_sku": {
+            "correct": 3,
+            "total": 4
+          },
+          "barcode": {
+            "correct": 4,
+            "total": 4
+          },
+          "quantity": {
+            "correct": 4,
+            "total": 4
+          },
+          "unit_purchase_cost": {
+            "correct": 4,
+            "total": 4
+          }
+        },
+        "expected_line_count": 4,
+        "actual_line_count": 4,
+        "line_count_matches": true,
+        "complete_invoice_correct": false,
+        "mismatches": [
+          {
+            "location": "line 2",
+            "field": "supplier_sku",
+            "expected": "GL-MB01",
+            "actual": "GL-MBO1"
+          }
+        ]
+      }
+    },
+    {
+      "file": "invoice_09_amman_safety_scan.pdf",
+      "ocr": {
+        "methods": [
+          "Tesseract OCR"
+        ],
+        "unreadable_pages": [],
+        "invoice_number_visible": false,
+        "product_names_visible": 3,
+        "product_name_count": 3
+      },
+      "error": null,
+      "response_id": "resp_0a35da3ceff8404f016b1e8b6fadc887d2b01d868d7ac94953",
+      "tool_calls": [],
+      "validation_issues": [],
+      "proposal": {
+        "supplier_name": {
+          "value": "Amman Safety and Workwear",
+          "confidence": null,
+          "evidence": "Amman Safety and Workwear",
+          "page": 1
+        },
+        "invoice_number": {
+          "value": "AS W-9086",
+          "confidence": null,
+          "evidence": "Invoice Number:  AS W-9086",
+          "page": 1
+        },
+        "invoice_date": {
+          "value": "2026-11-11",
+          "confidence": null,
+          "evidence": "Invoice Date:   2026-11-11",
+          "page": 1
+        },
+        "subtotal": {
+          "value": "112.500",
+          "confidence": null,
+          "evidence": "Subtotal (JOD):             112.500",
+          "page": 1
+        },
+        "tax": null,
+        "total": {
+          "value": "112.500",
+          "confidence": null,
+          "evidence": "Total Due (JOD):         112.500",
+          "page": 1
+        },
+        "items": [
+          {
+            "line_number": 1,
+            "product_name": {
+              "value": "Safety Gloves - Nitrile, Size L",
+              "confidence": null,
+              "evidence": "Safety Gloves  - Nitrile, Size L",
+              "page": 1
+            },
+            "supplier_sku": {
+              "value": "ASW-GL-L",
+              "confidence": null,
+              "evidence": "ASW-GL-L",
+              "page": 1
+            },
+            "barcode": {
+              "value": null,
+              "confidence": null,
+              "evidence": "",
+              "page": null
+            },
+            "quantity": {
+              "value": "30",
+              "confidence": null,
+              "evidence": "30",
+              "page": 1
+            },
+            "unit_purchase_cost": {
+              "value": "1.350",
+              "confidence": null,
+              "evidence": "1.350",
+              "page": 1
+            },
+            "match_type": null,
+            "matched_product_id": null
+          },
+          {
+            "line_number": 2,
+            "product_name": {
+              "value": "High Visibility Vest - XL",
+              "confidence": null,
+              "evidence": "High Visibility Vest -      XL",
+              "page": 1
+            },
+            "supplier_sku": {
+              "value": null,
+              "confidence": null,
+              "evidence": "",
+              "page": null
+            },
+            "barcode": {
+              "value": null,
+              "confidence": null,
+              "evidence": "",
+              "page": null
+            },
+            "quantity": {
+              "value": "10",
+              "confidence": null,
+              "evidence": "10",
+              "page": 1
+            },
+            "unit_purchase_cost": {
+              "value": "4.200",
+              "confidence": null,
+              "evidence": "4.200",
+              "page": 1
+            },
+            "match_type": null,
+            "matched_product_id": null
+          },
+          {
+            "line_number": 3,
+            "product_name": {
+              "value": "Safety Goggles - Clear",
+              "confidence": null,
+              "evidence": "Safety Goggles  - Clear",
+              "page": 1
+            },
+            "supplier_sku": {
+              "value": "ASW-GG-01",
+              "confidence": null,
+              "evidence": "ASW-GG-01",
+              "page": 1
+            },
+            "barcode": {
+              "value": null,
+              "confidence": null,
+              "evidence": "",
+              "page": null
+            },
+            "quantity": {
+              "value": "15",
+              "confidence": null,
+              "evidence": "15",
+              "page": 1
+            },
+            "unit_purchase_cost": {
+              "value": "2.000",
+              "confidence": null,
+              "evidence": "2.000",
+              "page": 1
+            },
+            "match_type": null,
+            "matched_product_id": null
+          }
+        ],
+        "issues": []
+      },
+      "score": {
+        "fields": {
+          "supplier_name": {
+            "correct": 1,
+            "total": 1
+          },
+          "invoice_number": {
+            "correct": 0,
+            "total": 1
+          },
+          "invoice_date": {
+            "correct": 1,
+            "total": 1
+          },
+          "subtotal": {
+            "correct": 1,
+            "total": 1
+          },
+          "tax": {
+            "correct": 1,
+            "total": 1
+          },
+          "total": {
+            "correct": 1,
+            "total": 1
+          },
+          "product_name": {
+            "correct": 3,
+            "total": 3
+          },
+          "supplier_sku": {
+            "correct": 2,
+            "total": 3
+          },
+          "barcode": {
+            "correct": 3,
+            "total": 3
+          },
+          "quantity": {
+            "correct": 3,
+            "total": 3
+          },
+          "unit_purchase_cost": {
+            "correct": 3,
+            "total": 3
+          }
+        },
+        "expected_line_count": 3,
+        "actual_line_count": 3,
+        "line_count_matches": true,
+        "complete_invoice_correct": false,
+        "mismatches": [
+          {
+            "location": "header",
+            "field": "invoice_number",
+            "expected": "ASW-9086",
+            "actual": "AS W-9086"
+          },
+          {
+            "location": "line 1",
+            "field": "supplier_sku",
+            "expected": "ASW-G-L-L",
+            "actual": "ASW-GL-L"
+          }
+        ]
+      }
+    }
+  ],
+  "summary": {
+    "fields": {
+      "supplier_name": {
+        "correct": 8,
+        "total": 9
+      },
+      "invoice_number": {
+        "correct": 7,
+        "total": 9
+      },
+      "invoice_date": {
+        "correct": 7,
+        "total": 9
+      },
+      "subtotal": {
+        "correct": 8,
+        "total": 9
+      },
+      "tax": {
+        "correct": 8,
+        "total": 9
+      },
+      "total": {
+        "correct": 8,
+        "total": 9
+      },
+      "product_name": {
+        "correct": 27,
+        "total": 30
+      },
+      "supplier_sku": {
+        "correct": 20,
+        "total": 30
+      },
+      "barcode": {
+        "correct": 27,
+        "total": 30
+      },
+      "quantity": {
+        "correct": 27,
+        "total": 30
+      },
+      "unit_purchase_cost": {
+        "correct": 27,
+        "total": 30
+      }
+    },
+    "complete_invoices_correct": 2,
+    "line_counts_correct": 8,
+    "invoice_count": 9,
+    "ocr_invoice_numbers_visible": 7,
+    "ocr_product_names_visible": 28,
+    "ocr_product_name_count": 30,
+    "unreadable_page_count": 0
+  }
+}

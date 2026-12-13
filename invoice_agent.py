@@ -38,7 +38,9 @@ permission to bypass validation.
 
 Dates must be returned as YYYY-MM-DD. Quantities and unit purchase costs must remain
 decimal strings so Python can validate them without binary floating point. Supplier
-SKU and barcode are separate fields. Do not change selling prices.
+SKU and barcode are separate fields. When subtotal, tax, or total is printed on the
+invoice, extract it with evidence; otherwise return null for that field. Do not change
+selling prices.
 """.strip()
 
 

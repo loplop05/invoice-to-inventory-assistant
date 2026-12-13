@@ -2,7 +2,7 @@
 
 from datetime import date
 from decimal import Decimal, InvalidOperation
-from typing import Literal
+from typing import Literal, Mapping
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -56,6 +56,15 @@ class InvoiceProposal(AgentModel):
     supplier_name: EvidenceField
     invoice_number: EvidenceField
     invoice_date: EvidenceField
+    subtotal: EvidenceField | None = Field(
+        description="The invoice subtotal with evidence, or null when it is not shown."
+    )
+    tax: EvidenceField | None = Field(
+        description="The invoice tax amount with evidence, or null when it is not shown."
+    )
+    total: EvidenceField | None = Field(
+        description="The invoice total with evidence, or null when it is not shown."
+    )
     items: list[InvoiceLineProposal]
     issues: list[str] = Field(
         description="Problems the model noticed. Use an empty list when none are reported."
@@ -84,6 +93,15 @@ def _require_value(field: EvidenceField, label: str, issues: list[str]) -> None:
     _check_evidence(field, label, issues)
 
 
+def _check_optional_evidence(
+    field: EvidenceField | None,
+    label: str,
+    issues: list[str],
+) -> None:
+    if field is not None:
+        _check_evidence(field, label, issues)
+
+
 def _parse_decimal(value: str, label: str, issues: list[str]) -> Decimal | None:
     try:
         return Decimal(value)
@@ -92,7 +110,34 @@ def _parse_decimal(value: str, label: str, issues: list[str]) -> Decimal | None:
         return None
 
 
-def validate_invoice_proposal(proposal: InvoiceProposal) -> list[str]:
+def _within_cent(left: Decimal, right: Decimal) -> bool:
+    return abs(left - right) <= Decimal("0.01")
+
+
+def validate_duplicate_result(
+    duplicate_result: Mapping[str, object] | None,
+) -> list[str]:
+    """Turn a deterministic duplicate lookup result into validation issues."""
+
+    if not duplicate_result or not duplicate_result.get("is_duplicate"):
+        return []
+
+    existing = duplicate_result.get("existing_invoice")
+    if isinstance(existing, Mapping):
+        invoice_id = existing.get("invoice_id")
+        invoice_number = existing.get("invoice_number")
+        if invoice_id is not None:
+            return [
+                "invoice is a duplicate of existing invoice "
+                f"{invoice_id} ({invoice_number or 'number unavailable'})."
+            ]
+    return ["invoice is a duplicate of an existing supplier invoice."]
+
+
+def validate_invoice_proposal(
+    proposal: InvoiceProposal,
+    duplicate_result: Mapping[str, object] | None = None,
+) -> list[str]:
     """Check model output without trusting model confidence as proof."""
 
     issues: list[str] = [
@@ -109,6 +154,21 @@ def validate_invoice_proposal(proposal: InvoiceProposal) -> list[str]:
     for label, field in required_header_fields:
         _require_value(field, label, issues)
 
+    total_fields = (
+        ("subtotal", proposal.subtotal),
+        ("tax", proposal.tax),
+        ("total", proposal.total),
+    )
+    parsed_totals: dict[str, Decimal] = {}
+    for label, field in total_fields:
+        _check_optional_evidence(field, label, issues)
+        if field is not None and _field_label_has_value(field):
+            parsed = _parse_decimal(field.value or "", label, issues)
+            if parsed is not None:
+                if parsed < 0:
+                    issues.append(f"{label} cannot be negative.")
+                parsed_totals[label] = parsed
+
     if _field_label_has_value(proposal.invoice_date):
         try:
             date.fromisoformat(proposal.invoice_date.value or "")
@@ -119,6 +179,7 @@ def validate_invoice_proposal(proposal: InvoiceProposal) -> list[str]:
         issues.append("invoice has no line items.")
 
     seen_line_numbers: set[int] = set()
+    line_amounts: list[Decimal] = []
     for item in proposal.items:
         if item.line_number < 1:
             issues.append("line number must be positive.")
@@ -137,11 +198,13 @@ def validate_invoice_proposal(proposal: InvoiceProposal) -> list[str]:
         _check_evidence(item.supplier_sku, f"{prefix} supplier SKU", issues)
         _check_evidence(item.barcode, f"{prefix} barcode", issues)
 
+        quantity: Decimal | None = None
         if _field_label_has_value(item.quantity):
             quantity = _parse_decimal(item.quantity.value or "", f"{prefix} quantity", issues)
             if quantity is not None and quantity <= 0:
                 issues.append(f"{prefix} quantity must be positive.")
 
+        cost: Decimal | None = None
         if _field_label_has_value(item.unit_purchase_cost):
             cost = _parse_decimal(
                 item.unit_purchase_cost.value or "",
@@ -150,5 +213,24 @@ def validate_invoice_proposal(proposal: InvoiceProposal) -> list[str]:
             )
             if cost is not None and cost < 0:
                 issues.append(f"{prefix} unit purchase cost cannot be negative.")
+        if quantity is not None and quantity > 0 and cost is not None and cost >= 0:
+            line_amounts.append(quantity * cost)
+
+    line_sum = sum(line_amounts, Decimal("0"))
+    if "subtotal" in parsed_totals and len(line_amounts) == len(proposal.items):
+        if not _within_cent(line_sum, parsed_totals["subtotal"]):
+            issues.append(
+                "line amounts do not match the extracted subtotal "
+                f"(lines {line_sum}, subtotal {parsed_totals['subtotal']})."
+            )
+    if {"subtotal", "tax", "total"}.issubset(parsed_totals):
+        expected_total = parsed_totals["subtotal"] + parsed_totals["tax"]
+        if not _within_cent(expected_total, parsed_totals["total"]):
+            issues.append(
+                "subtotal plus tax does not match the extracted total "
+                f"(expected {expected_total}, total {parsed_totals['total']})."
+            )
+
+    issues.extend(validate_duplicate_result(duplicate_result))
 
     return issues

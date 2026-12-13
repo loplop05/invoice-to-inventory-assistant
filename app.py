@@ -6,8 +6,17 @@ from uuid import uuid4
 import streamlit as st
 
 from document_reader import DocumentReadError, read_invoice
+from agent_tools import create_inventory_lookup_tools
+from database import DatabaseConfigurationError, DatabaseSettings
 from invoice_agent import InvoiceAgentError, OpenAIInvoiceAgent
 from invoice_models import EvidenceField, InvoiceLineProposal, InvoiceProposal
+from invoice_workflow import (
+    InvoiceWorkflowError,
+    WorkflowResult,
+    process_extracted_invoice,
+    quarantine_failed_upload,
+)
+from rag_client import RagSettings, create_rag_context_tool
 
 
 PROJECT_DIR = Path(__file__).resolve().parent
@@ -16,7 +25,9 @@ MAX_FILE_SIZE_BYTES = 25 * 1024 * 1024
 ALLOWED_EXTENSIONS = {".pdf", ".png", ".jpg", ".jpeg"}
 
 
-def _field_text(field: EvidenceField) -> str:
+def _field_text(field: EvidenceField | None) -> str:
+    if field is None:
+        return "—"
     value = (field.value or "").strip()
     return value if value else "—"
 
@@ -35,14 +46,17 @@ def _header_rows(proposal: InvoiceProposal) -> list[dict[str, object]]:
         ("Supplier", proposal.supplier_name),
         ("Invoice number", proposal.invoice_number),
         ("Invoice date", proposal.invoice_date),
+        ("Subtotal", proposal.subtotal),
+        ("Tax", proposal.tax),
+        ("Total", proposal.total),
     )
     return [
         {
             "Field": label,
             "Value": _field_text(field),
-            "Page": field.page,
-            "Confidence": field.confidence,
-            "Evidence": field.evidence or "—",
+            "Page": field.page if field is not None else None,
+            "Confidence": field.confidence if field is not None else None,
+            "Evidence": field.evidence or "—" if field is not None else "—",
         }
         for label, field in fields
     ]
@@ -71,14 +85,17 @@ def _evidence_rows(proposal: InvoiceProposal) -> list[dict[str, object]]:
         ("Header", "Supplier", proposal.supplier_name),
         ("Header", "Invoice number", proposal.invoice_number),
         ("Header", "Invoice date", proposal.invoice_date),
+        ("Totals", "Subtotal", proposal.subtotal),
+        ("Totals", "Tax", proposal.tax),
+        ("Totals", "Total", proposal.total),
     )
     for group, label, field in header_fields:
         rows.append(
             {
                 "Group": group,
                 "Field": label,
-                "Page": field.page,
-                "Evidence": field.evidence or "—",
+                "Page": field.page if field is not None else None,
+                "Evidence": field.evidence or "—" if field is not None else "—",
             }
         )
 
@@ -122,17 +139,20 @@ def _render_agent_result(agent_run: object) -> None:
         st.metric("Validation", validation_status)
 
     if issues:
-        st.warning("This proposal is not ready for inventory posting.")
+        st.warning(
+            "This proposal was quarantined automatically; no inventory changes were made."
+        )
         for issue in issues:
             st.write(f"• {issue}")
     else:
-        st.success("Structured extraction passed the current field checks.")
+        st.success("Structured extraction passed the current deterministic field checks.")
 
     st.markdown("#### Invoice details")
     st.dataframe(
         _header_rows(proposal),
         hide_index=True,
         width="stretch",
+        alt="Extracted invoice header and total fields",
         column_config={
             "Confidence": st.column_config.ProgressColumn(
                 "Confidence",
@@ -148,6 +168,7 @@ def _render_agent_result(agent_run: object) -> None:
         _item_rows(proposal),
         hide_index=True,
         width="stretch",
+        alt="Extracted invoice line items and matching status",
         column_config={
             "Confidence": st.column_config.ProgressColumn(
                 "Confidence",
@@ -160,15 +181,36 @@ def _render_agent_result(agent_run: object) -> None:
     )
 
     with st.expander("View source evidence"):
-        st.dataframe(_evidence_rows(proposal), hide_index=True, width="stretch")
+        st.dataframe(
+            _evidence_rows(proposal),
+            hide_index=True,
+            width="stretch",
+            alt="Source evidence supporting extracted invoice fields",
+        )
 
     with st.expander("View raw structured JSON"):
         st.json(proposal.model_dump(mode="json"))
 
     st.caption(
-        "Extraction-only mode: no product matching, SQL writes, or inventory changes "
-        "are connected yet."
+        "Automatic mode: a valid proposal is posted in one SQL transaction; unresolved "
+        "proposals are quarantined."
     )
+
+
+def _build_invoice_agent() -> OpenAIInvoiceAgent:
+    tools = list(create_inventory_tools_if_configured())
+    rag_settings = RagSettings.from_environment()
+    if rag_settings.enabled:
+        tools.append(create_rag_context_tool())
+    return OpenAIInvoiceAgent(tools=tuple(tools))
+
+
+def create_inventory_tools_if_configured() -> tuple:
+    try:
+        settings = DatabaseSettings.from_environment()
+    except DatabaseConfigurationError:
+        return ()
+    return create_inventory_lookup_tools(settings)
 
 
 st.set_page_config(
@@ -201,8 +243,8 @@ with st.sidebar:
     )
     st.divider()
     st.info(
-        "This preview does not change inventory. SQL matching, posting, and quarantine "
-        "will be added after the database connection is configured."
+        "This preview does not change inventory. Read-only SQL lookups are available; "
+        "posting and quarantine will be connected after the controlled workflow is added."
     )
     if st.session_state.get("last_reading_name"):
         st.caption(f"Last file: {st.session_state['last_reading_name']}")
@@ -233,7 +275,7 @@ with st.container(border=True):
         elif st.button(
             "Read and extract invoice",
             type="primary",
-            use_container_width=True,
+            width="stretch",
         ):
             original_name = Path(uploaded_file.name.replace("\\", "/")).name
             safe_name = re.sub(r"[^A-Za-z0-9._-]+", "_", original_name).strip("._")
@@ -249,6 +291,8 @@ with st.container(border=True):
                 stored_name = f"{timestamp}_{uuid4().hex[:8]}_{safe_name}"
                 stored_path = INBOX_DIR / stored_name
                 stored_path.write_bytes(file_bytes)
+                st.session_state["last_workflow_result"] = None
+                st.session_state["last_workflow_error"] = None
 
                 try:
                     with st.spinner("Reading invoice text..."):
@@ -258,25 +302,72 @@ with st.container(border=True):
                     st.session_state["last_reading_name"] = stored_name
 
                     with st.spinner("Extracting structured fields..."):
-                        agent_run = OpenAIInvoiceAgent().extract(reading.text)
+                        agent_run = _build_invoice_agent().extract(reading.text)
                     st.session_state["last_agent_run"] = agent_run
                     st.session_state["last_agent_error"] = None
-                    st.success("Invoice read and structured extraction completed.")
+                    with st.spinner("Applying the automatic inventory decision..."):
+                        workflow_result = process_extracted_invoice(
+                            stored_path,
+                            original_file_name=uploaded_file.name,
+                            agent_run=agent_run,
+                        )
+                    st.session_state["last_workflow_result"] = workflow_result
+                    st.session_state["last_workflow_error"] = None
+                    if workflow_result.status == "Processed":
+                        st.success(workflow_result.message)
+                    elif workflow_result.status == "Duplicate":
+                        st.info(workflow_result.message)
+                    else:
+                        st.warning(workflow_result.message)
                 except DocumentReadError as error:
                     st.session_state["last_reading"] = None
                     st.session_state["last_reading_error"] = str(error)
                     st.session_state["last_reading_name"] = stored_name
                     st.session_state["last_agent_run"] = None
                     st.session_state["last_agent_error"] = None
+                    try:
+                        workflow_result = quarantine_failed_upload(
+                            stored_path,
+                            original_file_name=uploaded_file.name,
+                            issue=f"Document reading failed: {error}",
+                        )
+                        st.session_state["last_workflow_result"] = workflow_result
+                        st.session_state["last_workflow_error"] = None
+                    except InvoiceWorkflowError as quarantine_error:
+                        st.session_state["last_workflow_result"] = None
+                        st.session_state["last_workflow_error"] = str(quarantine_error)
                 except InvoiceAgentError as error:
                     st.session_state["last_agent_run"] = None
                     st.session_state["last_agent_error"] = str(error)
+                    try:
+                        workflow_result = quarantine_failed_upload(
+                            stored_path,
+                            original_file_name=uploaded_file.name,
+                            issue=f"AI extraction failed: {error}",
+                        )
+                        st.session_state["last_workflow_result"] = workflow_result
+                        st.session_state["last_workflow_error"] = None
+                    except InvoiceWorkflowError as quarantine_error:
+                        st.session_state["last_workflow_result"] = None
+                        st.session_state["last_workflow_error"] = str(quarantine_error)
+                except InvoiceWorkflowError as error:
+                    st.session_state["last_workflow_result"] = None
+                    st.session_state["last_workflow_error"] = str(error)
 
 if st.session_state.get("last_reading_name"):
     reading = st.session_state.get("last_reading")
     read_error = st.session_state.get("last_reading_error")
     agent_error = st.session_state.get("last_agent_error")
     agent_run = st.session_state.get("last_agent_run")
+    workflow_result: WorkflowResult | None = st.session_state.get("last_workflow_result")
+    workflow_error = st.session_state.get("last_workflow_error")
+
+    if workflow_error:
+        st.error(f"Automatic workflow failed: {workflow_error}")
+    elif workflow_result is not None and workflow_result.status == "Quarantined":
+        st.warning(workflow_result.message)
+        for issue in workflow_result.issues:
+            st.write(f"• {issue}")
 
     structured_tab, source_tab = st.tabs(["Structured extraction", "Source text"])
 

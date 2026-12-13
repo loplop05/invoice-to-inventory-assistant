@@ -1,0 +1,32 @@
+"""Small deterministic services used by the inventory posting workflow."""
+
+from __future__ import annotations
+
+from typing import Any
+
+
+def generate_internal_sku(connection: Any) -> str:
+    """Return the next visible NEW-###### SKU inside an active SQL connection.
+
+    The caller must keep this connection open and insert the new product before
+    committing. SQL Server's sequence makes concurrent callers receive different
+    numbers. Sequence values can have gaps after a rollback; uniqueness matters
+    more than gap-free numbering for internal identifiers.
+    """
+
+    cursor = connection.cursor()
+    for _ in range(10):
+        cursor.execute("SELECT NEXT VALUE FOR dbo.InternalSkuSequence")
+        next_number = int(cursor.fetchone()[0])
+        if next_number > 999999:
+            raise RuntimeError("No internal NEW-###### SKU numbers remain.")
+
+        candidate = f"NEW-{next_number:06d}"
+        cursor.execute(
+            "SELECT 1 FROM dbo.Products WHERE InternalSKU = ?",
+            candidate,
+        )
+        if cursor.fetchone() is None:
+            return candidate
+
+    raise RuntimeError("Could not find an unused internal SKU after ten attempts.")

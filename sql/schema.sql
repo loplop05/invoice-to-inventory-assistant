@@ -60,6 +60,7 @@ CREATE TABLE dbo.SupplierProductCodes
     SupplierId INT NOT NULL,
     ProductId INT NOT NULL,
     SupplierSKU NVARCHAR(100) NOT NULL,
+    SourceInvoiceId BIGINT NOT NULL,
     CONSTRAINT FK_SupplierProductCodes_Suppliers
         FOREIGN KEY (SupplierId) REFERENCES dbo.Suppliers (SupplierId),
     CONSTRAINT FK_SupplierProductCodes_Products
@@ -94,8 +95,38 @@ CREATE TABLE dbo.Invoices
 );
 GO
 
+ALTER TABLE dbo.SupplierProductCodes
+    ADD CONSTRAINT FK_SupplierProductCodes_SourceInvoice
+    FOREIGN KEY (SourceInvoiceId) REFERENCES dbo.Invoices (InvoiceId);
+GO
+
 CREATE INDEX IX_Invoices_Supplier_InvoiceNumber
     ON dbo.Invoices (SupplierId, InvoiceNumber);
+GO
+
+CREATE TABLE dbo.AgentRuns
+(
+    AgentRunId BIGINT IDENTITY(1,1) NOT NULL
+        CONSTRAINT PK_AgentRuns PRIMARY KEY,
+    InvoiceId BIGINT NULL,
+    ModelName NVARCHAR(100) NULL,
+    ResponseId NVARCHAR(200) NULL,
+    ProposalJson NVARCHAR(MAX) NULL,
+    ToolCallsJson NVARCHAR(MAX) NOT NULL,
+    ValidationIssuesJson NVARCHAR(MAX) NOT NULL,
+    FinalStatus NVARCHAR(20) NOT NULL,
+    ErrorText NVARCHAR(2000) NULL,
+    CreatedAt DATETIME2 NOT NULL
+        CONSTRAINT DF_AgentRuns_CreatedAt DEFAULT SYSUTCDATETIME(),
+    CONSTRAINT FK_AgentRuns_Invoices
+        FOREIGN KEY (InvoiceId) REFERENCES dbo.Invoices (InvoiceId),
+    CONSTRAINT CK_AgentRuns_FinalStatus
+        CHECK (FinalStatus IN (N'Processed', N'Duplicate', N'Quarantined', N'Failed'))
+);
+GO
+
+CREATE INDEX IX_AgentRuns_InvoiceId
+    ON dbo.AgentRuns (InvoiceId);
 GO
 
 CREATE TABLE dbo.InvoiceLines

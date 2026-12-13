@@ -14,6 +14,7 @@ Use this as the single progress list. Finish one unchecked item at a time and up
 - [x] Let the agent use bounded tools; Python validation/services control database writes.
 - [x] Learn supplier-specific SKU mappings only from validated invoices that post successfully; keep source provenance and do not fine-tune automatically.
 - [x] Use the OpenAI Responses API with `gpt-4o-mini`.
+- [x] Integrate the optional Public-RAG API as a read-only agent context tool. Configure `RAG_BASE_URL` and enable it only when the separate RAG server is running.
 - [x] Generate ten fictional sample invoices: five digital PDFs and five scanned PDFs.
 
 ## Remaining work
@@ -36,19 +37,21 @@ Use this as the single progress list. Finish one unchecked item at a time and up
 - [x] Define the structured invoice data format, including evidence and page numbers. Implemented in `invoice_models.py` with strict Pydantic models.
 - [x] Extract supplier, invoice number/date, item description, supplier SKU/barcode, quantity, and unit purchase cost. The OpenAI extraction path is connected to the app and returned complete proposals for one digital and one scanned sample.
 - [x] Use `Decimal` for all money and quantity calculations where appropriate. The agent validator parses quantity and unit cost strings with `Decimal`.
-- [ ] Create a known-answer data file for the ten sample invoices.
+- [x] Integrate the optional Public-RAG API before evaluation work. The client and bounded `retrieve_supplier_context` tool are implemented in `rag_client.py`; the local service is not running yet.
+- [x] Create a known-answer data file for the ten sample invoices. `evaluation/known_answers.json` records the headers, totals, and 33 item rows checked against the sample PDFs; every line sum matches its subtotal.
 - [ ] Compare OCR/extraction results with those known answers and record accuracy by field.
 
 ### 4. Implement inventory rules and safe tools
 
-- [ ] Add supplier and product lookup functions for exact barcode, supplier SKU, and exact normalized name.
-- [ ] Add duplicate detection using supplier plus invoice number.
-- [ ] Add deterministic validation for required fields, quantities, costs, duplicates, and invoice totals when present.
-- [ ] Generate unique internal SKUs for new products.
-- [ ] Add atomic invoice posting in one SQL transaction; rollback everything if a required line fails.
-- [ ] Update quantity and purchase cost only; never update selling price.
-- [ ] Save learned supplier SKU mappings only after a successful validated post, with source invoice provenance.
-- [ ] Expose these functions as narrow agent tools. Do not give the agent raw SQL or database credentials.
+- [x] Add supplier and product lookup functions for exact barcode, supplier SKU, and exact normalized name. Implemented as parameterized read-only services in `inventory_lookup.py`.
+- [x] Add duplicate detection using supplier plus invoice number. `inventory_lookup.py` now performs a parameterized read check, returns the existing invoice metadata, and supports excluding the current invoice row; transaction-level duplicate protection remains part of atomic posting.
+- [x] Add deterministic validation for required fields, quantities, costs, duplicates, and invoice totals when present. `invoice_models.py` now validates these independently of model confidence, including line/subtotal and subtotal-plus-tax checks within one cent when the relevant totals are present.
+- [x] Generate unique internal SKUs for new products. `inventory_service.py` consumes the SQL Server `dbo.InternalSkuSequence`; `invoice_posting.py` calls it before inserting unmatched products.
+- [x] Add atomic invoice posting in one SQL transaction; rollback everything if a required line fails. Implemented in `invoice_posting.py` and called by the Streamlit workflow; direct model-callable action tooling remains pending.
+- [x] Update quantity and purchase cost only; never update selling price. The posting `UPDATE` changes only `QuantityOnHand` and `PurchaseCost`.
+- [x] Save learned supplier SKU mappings only after a successful validated post, with source invoice provenance. The posting transaction writes `SourceInvoiceId`, and rollback removes the mapping if any later line fails.
+- [x] Expose supplier/product/duplicate lookups as narrow read-only agent tools. `agent_tools.py` gives the model only parameterized application functions; it receives no raw SQL or database credentials.
+- [ ] Expose deterministic validation, posting, and quarantine as direct controlled agent tools. The app-side workflow already invokes the deterministic services, and posting revalidates the complete proposal before any write.
 
 ### 5. Add the cloud AI agent
 
@@ -61,15 +64,15 @@ Use this as the single progress list. Finish one unchecked item at a time and up
 
 ### 6. Add unattended quarantine and evaluation
 
-- [ ] Move unresolved invoices into `data/quarantine` and save issue details in SQL Server.
-- [ ] Ensure quarantine never changes inventory and has no human approval screen.
-- [ ] Record agent output, evidence, tool results, validation, and final status for each run.
+- [x] Move unresolved invoices into `data/quarantine` and save issue details in SQL Server. Implemented in `invoice_quarantine.py` and called by the automatic workflow.
+- [x] Ensure quarantine never changes inventory and has no human approval screen. The service only writes invoice/issue records and restores both file/database state on failure.
+- [x] Record agent output, evidence, tool results, validation, and final status for each run. `agent_run_history.py` persists these fields in `dbo.AgentRuns`, and the automatic workflow records terminal outcomes.
 - [ ] Evaluate against the known-answer samples and independent checks; do not count the agent's confidence alone as proof.
 - [ ] Add safe retry and duplicate protection so an invoice cannot post twice.
 
 ### 7. Finish the Streamlit experience
 
-- [ ] Show processing status, successful posting results, duplicate skips, and quarantine reasons. The UI now shows extraction status, validation status, and structured tables; posting/duplicate/quarantine states remain pending with the SQL workflow.
+- [x] Show processing status, successful posting results, duplicate skips, and quarantine reasons. The automatic workflow now reports these terminal outcomes in the Streamlit page.
 - [ ] Add a simple inventory view and invoice history.
 - [ ] Keep the interface simple; do not add a human correction/approval workflow to the MVP.
 
@@ -84,4 +87,4 @@ Use this as the single progress list. Finish one unchecked item at a time and up
 
 ## Not implemented yet
 
-The current app uploads invoices, reads them, and displays structured extraction results. SQL Server is connected through `database.py`, but lookup tools, inventory posting, automatic quarantine, learning, and self-evaluation remain future work.
+The current app uploads invoices, reads them, and runs the controlled post-or-quarantine workflow with structured results. SQL Server is connected through `database.py`; lookup, duplicate detection, internal SKU generation, atomic posting, quarantine, and run history are implemented. Evaluation, inventory/history views, direct model-callable action tools, and runtime verification remain future work.
