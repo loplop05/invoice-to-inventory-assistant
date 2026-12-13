@@ -88,7 +88,7 @@ Use this as the single progress list. Finish one unchecked item at a time and up
 - [x] Verify that a database failure rolls back the whole invoice transaction. In a fresh temporary SQL database, a trigger forced failure while inserting the second invoice line. The workflow quarantined the original and logged an issue; suppliers, products, supplier-code mappings, and invoice lines all remained at zero. The temporary database and copied file were removed.
 - [x] Verify that purchase cost changes while selling price remains unchanged. In an isolated SQL database, an existing product with quantity 5, purchase cost 0.1000 JOD, and selling price 1.0000 JOD matched an invoice line by exact name. After posting, quantity was 53 and purchase cost was 0.2500 JOD; selling price was still 1.0000 JOD. The temporary database and copied file were removed.
 - [x] Verify OCR and extraction on all ten sample PDFs. All pages were readable; one API extraction error succeeded on a single retry. The recorded accuracy is below safe unattended posting quality, so this is a completed evaluation, not a passed end-to-end MVP check.
-- [ ] Run the checks when Ammar asks for implementation verification.
+- [ ] Run the checks when Ammar asks for implementation verification. A live Streamlit upload using the fictional sample was attempted in a temporary database, but the model exceeded the extraction tool-call limit and the app quarantined the invoice. The isolated database was removed. Do not mark the live path verified; investigate why the model keeps requesting tools or reduce the extraction tool set before retrying.
 
 ## Not implemented yet
 
