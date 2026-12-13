@@ -13,7 +13,7 @@ Use this as the single progress list. Finish one unchecked item at a time and up
 - [x] Add invoice quantity and update purchase cost; never change selling price.
 - [x] Let the agent use bounded tools; Python validation/services control database writes.
 - [x] Learn supplier-specific SKU mappings only from validated invoices that post successfully; keep source provenance and do not fine-tune automatically.
-- [x] Use a cloud AI API. The specific provider/model is still open.
+- [x] Use the OpenAI Responses API with `gpt-4o-mini`.
 - [x] Generate ten fictional sample invoices: five digital PDFs and five scanned PDFs.
 
 ## Remaining work
@@ -34,7 +34,7 @@ Use this as the single progress list. Finish one unchecked item at a time and up
 ### 3. Extract and evaluate invoice data
 
 - [x] Define the structured invoice data format, including evidence and page numbers. Implemented in `invoice_models.py` with strict Pydantic models.
-- [ ] Extract supplier, invoice number/date, item description, supplier SKU/barcode, quantity, and unit purchase cost.
+- [x] Extract supplier, invoice number/date, item description, supplier SKU/barcode, quantity, and unit purchase cost. The OpenAI extraction path is connected to the app and returned complete proposals for one digital and one scanned sample.
 - [x] Use `Decimal` for all money and quantity calculations where appropriate. The agent validator parses quantity and unit cost strings with `Decimal`.
 - [ ] Create a known-answer data file for the ten sample invoices.
 - [ ] Compare OCR/extraction results with those known answers and record accuracy by field.
@@ -52,8 +52,8 @@ Use this as the single progress list. Finish one unchecked item at a time and up
 
 ### 5. Add the cloud AI agent
 
-- [ ] Choose the cloud AI provider and model. OpenAI Responses API selected on 2026-12-13; the model remains open and is read from `OPENAI_MODEL`.
-- [ ] Add the API key securely outside source code and Git. The code now requires `OPENAI_API_KEY` from the environment or ignored `.env`; no real key has been added.
+- [x] Choose the cloud AI provider and model. OpenAI Responses API with `gpt-4o-mini` selected on 2026-12-13 and configured through `OPENAI_MODEL`.
+- [x] Add the API key securely outside source code and Git. The local ignored `.env` contains the key; its value was not read or exposed.
 - [x] Make the agent return structured fields with evidence and confidence values. Implemented with strict Pydantic Structured Outputs.
 - [ ] Let it use the OCR, lookup, duplicate-check, validation, posting, and quarantine tools.
 - [x] Treat invoice text as untrusted input and ignore instructions embedded in it. The OpenAI instructions explicitly limit the model to extraction and registered tools.
@@ -69,7 +69,7 @@ Use this as the single progress list. Finish one unchecked item at a time and up
 
 ### 7. Finish the Streamlit experience
 
-- [ ] Show processing status, successful posting results, duplicate skips, and quarantine reasons.
+- [ ] Show processing status, successful posting results, duplicate skips, and quarantine reasons. The UI now shows extraction status, validation status, and structured tables; posting/duplicate/quarantine states remain pending with the SQL workflow.
 - [ ] Add a simple inventory view and invoice history.
 - [ ] Keep the interface simple; do not add a human correction/approval workflow to the MVP.
 
