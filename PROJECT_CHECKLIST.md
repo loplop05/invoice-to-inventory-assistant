@@ -26,10 +26,10 @@ Use this as the single progress list. Finish one unchecked item at a time and up
 
 ### 2. Connect SQL Server
 
-- [ ] Confirm SQL Server instance and authentication method when database work begins. Deferred by Ammar on 2026-12-13; do not block provider-neutral agent work on this decision.
-- [ ] Create the `InvoiceInventoryAssistant` database and apply `sql/schema.sql`.
-- [ ] Store connection settings in environment variables or a local `.env` file; keep secrets out of Git.
-- [ ] Add a small Python database connection module and verify safe read queries.
+- [x] Confirm SQL Server instance and authentication method when database work begins. Configured local SQL Server Express `localhost\SQLEXPRESS` with Windows authentication.
+- [x] Create the `InvoiceInventoryAssistant` database and apply `sql/schema.sql`. Verified all six expected tables.
+- [x] Store connection settings in environment variables or a local `.env` file; keep secrets out of Git. Local settings are in ignored `.env`; portable defaults are documented in `.env.example`.
+- [x] Add a small Python database connection module and verify safe read queries. Implemented in `database.py` with `pyodbc`.
 
 ### 3. Extract and evaluate invoice data
 
@@ -84,4 +84,4 @@ Use this as the single progress list. Finish one unchecked item at a time and up
 
 ## Not implemented yet
 
-The current app uploads invoices and displays raw extracted text. SQL Server is not connected. Structured extraction, agent tools, inventory posting, automatic quarantine, learning, and self-evaluation remain future work.
+The current app uploads invoices, reads them, and displays structured extraction results. SQL Server is connected through `database.py`, but lookup tools, inventory posting, automatic quarantine, learning, and self-evaluation remain future work.

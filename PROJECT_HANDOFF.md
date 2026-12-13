@@ -26,7 +26,8 @@ Build a simple Python and Streamlit application that reads supplier invoices and
 
 - `app.py` uploads and saves files, reads them, calls the extraction-only AI agent, and displays a wide table-first workspace with summary metrics, invoice details, item rows, source evidence, and raw JSON tabs. It does not update inventory.
 - `document_reader.py` extracts selectable PDF text and uses Tesseract for scanned pages/photos.
-- `sql/schema.sql` defines the starting SQL Server schema, including inventory, invoice, issue, internal SKU, and supplier SKU mapping tables. The app is not connected to SQL Server.
+- `sql/schema.sql` has been applied to the local SQL Server Express instance `localhost\SQLEXPRESS` in the `InvoiceInventoryAssistant` database. The Streamlit app does not yet use inventory services, but the database connection layer is ready.
+- `database.py` loads portable SQL settings from `.env`, supports Windows or SQL authentication, creates the configured database when needed, applies `GO`-separated schema batches, and verifies safe read queries.
 - `AI_AGENT_SCOPE.md` defines the planned agent tools, validation boundary, quarantine behavior, and self-evaluation approach.
 - `invoice_models.py` defines the strict structured invoice proposal with evidence and page references, plus deterministic checks for required fields, ISO dates, positive quantities, and nonnegative decimal costs.
 - `invoice_agent.py` implements the OpenAI Responses API adapter. It requires `OPENAI_API_KEY` and `OPENAI_MODEL` outside source code, uses strict Pydantic structured output, caps response size with `OPENAI_MAX_OUTPUT_TOKENS`, and can call only explicitly registered application tools. It has no SQL access and does not post inventory.
@@ -35,7 +36,7 @@ Build a simple Python and Streamlit application that reads supplier invoices and
 - The development Python environment is verified: Python 3.11.9, Streamlit 1.68.0, and PyMuPDF 2.2 are installed and import successfully. A global `pip check` reports one unrelated conflict (`rag` requires `pypdf>=7.0.0`, while `pypdf 6.21.4` is installed); the project does not declare or use `rag` or `pypdf`.
 - Tesseract OCR is verified on the Windows computer: version 5.5.3.20260724 is available on PATH, and the `eng` and `osd` language data are installed.
 - The current prototype smoke check passed: Streamlit served HTTP 200, the digital sample used PDF text extraction, and the scanned sample used Tesseract OCR with no unreadable pages. The in-app browser permission gate declined the local URL, so the upload widget itself was not exercised in this session.
-- SQL Server access, concrete lookup/duplicate/post/quarantine tools, persistent agent-run evaluation, and end-to-end invoice posting have not been implemented yet.
+- Concrete lookup/duplicate/post/quarantine tools, persistent agent-run evaluation, and end-to-end invoice posting have not been implemented yet.
 
 ## Target architecture
 
@@ -45,7 +46,6 @@ The agent may use tools for OCR retry, supplier/product lookup, duplicate checki
 
 ## Open decisions
 
-- Choose the SQL Server authentication method and connection settings when database connection work begins. Ammar selected “leave it undecided for now” on 2026-12-13, so agent work may proceed without a database connection.
 - Set the confidence threshold and maximum OCR retry count using the sample invoice evaluation; do not guess values in advance.
 - Define the accuracy metrics and create a known-answer file for the ten sample PDFs.
 
