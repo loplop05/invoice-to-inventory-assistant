@@ -6,7 +6,7 @@ Use this as the single progress list. Finish one unchecked item at a time and up
 
 - [x] Use Python, Streamlit, SQL Server, PyMuPDF, and Tesseract.
 - [x] Accept digital PDFs, scanned PDFs, and invoice photos.
-- [x] Process invoices automatically without a human correction or approval step.
+- [x] Require explicit workbench approval before inventory posting; users can map uncertain rows to real catalog products or explicitly choose new-product creation. This 2026-12-14 request supersedes the earlier no-approval UI decision.
 - [x] Quarantine the whole invoice and log the issue if it cannot be validated; do not change stock.
 - [x] Detect duplicates by supplier plus invoice number and skip/log them.
 - [x] Match by supplier SKU/barcode, then exact product name; create unmatched products with `NEW-000001` style internal SKUs.
@@ -70,16 +70,18 @@ Use this as the single progress list. Finish one unchecked item at a time and up
 ### 6. Add unattended quarantine and evaluation
 
 - [x] Move unresolved invoices into `data/quarantine` and save issue details in SQL Server. Implemented in `invoice_quarantine.py` and called by the automatic workflow.
-- [x] Ensure quarantine never changes inventory and has no human approval screen. The service only writes invoice/issue records and restores both file/database state on failure.
+- [x] Ensure quarantine never changes inventory. The service only writes invoice/issue records and restores both file/database state on failure; the workbench can explicitly quarantine a reviewed invoice, while unreadable/extraction failures retain automatic quarantine.
 - [x] Record agent output, evidence, tool results, validation, and final status for each run. `agent_run_history.py` persists these fields in `dbo.AgentRuns`, and the automatic workflow records terminal outcomes.
 - [x] Evaluate against the known-answer samples and independent checks; do not count the agent's confidence alone as proof. The report compares source-checked fields, OCR phrase visibility, line counts, and deterministic validation outcomes; wrong values sometimes carried 0.9–1.0 confidence.
 - [x] Add safe retry and duplicate protection so an invoice cannot post twice. `invoice_agent.py` disables hidden SDK retries and performs at most one explicit retry for a failed extraction call. Both lookup and posting treat only `Processed` invoices as duplicate blockers, so a quarantined copy can be reuploaded. `sql/migrations/003_processed_invoice_uniqueness.sql` was applied locally and adds a unique filtered index on processed supplier/invoice pairs; the fresh schema includes it too. A mocked retry check and read-only duplicate/index checks passed. Concurrent end-to-end posting is not yet runtime-verified.
 
 ### 7. Finish the Streamlit experience
 
-- [x] Show processing status, successful posting results, duplicate skips, and quarantine reasons. The automatic workflow now reports these terminal outcomes in the Streamlit page.
+- [x] Show processing status, successful posting results, duplicate skips, and quarantine reasons from workflow/SQL responses.
 - [x] Add a simple inventory view and invoice history. `inventory_views.py` provides read-only SQL queries for up to 200 active products, 200 recent invoices, and one invoice's lines/issues. `app.py` shows Inventory and Invoice history tabs with a selectable history row; hidden tabs do not query the database on each rerun. Local SQL reads returned three products and one history row, and the running Streamlit agent API loaded both tabs without an exception. Dataframe-row selection itself was not exercised by the headless API.
-- [x] Keep the interface simple; do not add a human correction/approval workflow to the MVP. The current Streamlit page has one `Process invoice` action, read-only extraction/inventory/history tables, and no `st.data_editor`, correction form, or approval action.
+- [x] Redesign the invoice screen as an Invoice Agent Workbench. It keeps upload, extraction, and source text; adds per-line evidence, SQL-backed match status, bounded catalog search, explicit product/new-product choices, actionable validation retry, activity lifecycle entries, and an explicit approve-and-post action. Approval uses the atomic posting workflow and the result reads committed line details from SQL.
+- [x] Keep approval from being automatic or duplicated in the Streamlit request. The UI disables approval while posting and after a terminal result; the server action handler also rejects a second in-progress or terminal request, and SQL retains its transaction-level duplicate guard.
+- [x] Keep the activity timeline truthful. The UI shows captured upload/read/API/tool/SQL/workflow/reviewer events with UTC timestamps and real results/errors. The backend has no dedicated activity-feed endpoint and draft/reviewer events are session-only.
 
 ### 8. Verify the complete MVP
 
@@ -90,6 +92,6 @@ Use this as the single progress list. Finish one unchecked item at a time and up
 - [x] Verify OCR and extraction on all ten sample PDFs. All pages were readable; one API extraction error succeeded on a single retry. The recorded accuracy is below safe unattended posting quality, so this is a completed evaluation, not a passed end-to-end MVP check.
 - [ ] Run the checks when Ammar asks for implementation verification. A live Streamlit upload using the fictional sample was attempted in a temporary database, but the model exceeded the extraction tool-call limit and the app quarantined the invoice. The isolated database was removed. Do not mark the live path verified; investigate why the model keeps requesting tools or reduce the extraction tool set before retrying.
 
-## Not implemented yet
+## Current gaps
 
-The current app uploads invoices, reads them, and runs the controlled post-or-quarantine workflow with structured results. SQL Server is connected through `database.py`; lookup, duplicate detection, processed-invoice uniqueness, one extraction API retry, internal SKU generation, atomic posting, quarantine, source checks, bounded OCR retry and action tools, run history, and read-only inventory/history tabs are implemented. Model confidence is recorded but does not control posting. The simple UI has no human correction or approval step. Isolated SQL checks verified successful posting, duplicate skip, invalid/unreadable quarantine, rollback after a forced second-line failure, and purchase-cost updates without changing selling price. The final unchecked item is running implementation verification requested by Ammar; the remaining meaningful gap is a live action-call/browser-upload check.
+The workbench keeps the existing upload and extraction flow and requires explicit approval before inventory posting. Catalog search and line choices use SQL results; the posting service rechecks choices and only creates products that the reviewer explicitly requested. The screen displays actual workflow results and committed SQL invoice lines. Draft state and reviewer activity are only stored in the Streamlit session, and there is no durable pending-review status or activity-feed endpoint. The new UI milestone has not been runtime-verified; implementation verification remains a separate unchecked item.

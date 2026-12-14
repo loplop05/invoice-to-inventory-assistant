@@ -48,12 +48,60 @@ def load_inventory(
     ]
 
 
+def search_catalog_products(
+    search_text: str,
+    settings: DatabaseSettings | None = None,
+    *,
+    limit: int = 30,
+) -> list[dict[str, object]]:
+    """Search a bounded set of active catalog products for invoice mapping."""
+
+    search = search_text.strip()
+    if len(search) < 2:
+        return []
+    if not 1 <= limit <= 100:
+        raise ValueError("Catalog search limit must be between 1 and 100.")
+
+    escaped = search.replace("!", "!!").replace("%", "!%").replace("_", "!_")
+    pattern = f"%{escaped}%"
+    try:
+        with connect(settings) as connection:
+            cursor = connection.cursor()
+            cursor.execute(
+                "SELECT TOP (?) ProductId, InternalSKU, ProductName, Barcode, "
+                "QuantityOnHand, PurchaseCost "
+                "FROM dbo.Products WHERE IsActive = 1 AND ("
+                "ProductName LIKE ? ESCAPE '!' OR InternalSKU LIKE ? ESCAPE '!' "
+                "OR Barcode LIKE ? ESCAPE '!') "
+                "ORDER BY ProductName, ProductId",
+                limit,
+                pattern,
+                pattern,
+                pattern,
+            )
+            rows = cursor.fetchall()
+    except Exception as error:
+        raise InventoryViewError("Catalog search could not be completed in SQL Server.") from error
+
+    return [
+        {
+            "Product ID": int(row[0]),
+            "Internal SKU": row[1],
+            "Product": row[2],
+            "Barcode": row[3] or "—",
+            "On hand": _decimal_text(row[4]),
+            "Purchase cost (JOD)": _decimal_text(row[5]),
+        }
+        for row in rows
+    ]
+
+
 def load_invoice_history(
     settings: DatabaseSettings | None = None,
     *,
     limit: int = 200,
 ) -> list[dict[str, object]]:
-    """Show recent automatic outcomes, including duplicates and quarantine."""
+    """Show recent recorded outcomes, including duplicates and quarantine."""
 
     if not 1 <= limit <= 500:
         raise ValueError("History row limit must be between 1 and 500.")
@@ -99,8 +147,9 @@ def load_invoice_details(
         with connect(settings) as connection:
             cursor = connection.cursor()
             cursor.execute(
-                "SELECT l.LineNumber, l.RawProductName, p.InternalSKU, "
-                "l.SupplierItemCode, l.Barcode, l.Quantity, l.UnitPurchaseCost, l.Status "
+                "SELECT l.LineNumber, l.RawProductName, p.ProductId, p.ProductName, "
+                "p.InternalSKU, l.SupplierItemCode, l.Barcode, l.Quantity, "
+                "l.UnitPurchaseCost, l.Status "
                 "FROM dbo.InvoiceLines AS l "
                 "LEFT JOIN dbo.Products AS p ON p.ProductId = l.ProductId "
                 "WHERE l.InvoiceId = ? ORDER BY l.LineNumber",
@@ -119,13 +168,15 @@ def load_invoice_details(
     lines = [
         {
             "Line": int(row[0]),
-            "Product": row[1],
-            "Internal SKU": row[2] or "—",
-            "Supplier code": row[3] or "—",
-            "Barcode": row[4] or "—",
-            "Quantity": _decimal_text(row[5]),
-            "Unit cost (JOD)": _decimal_text(row[6]),
-            "Status": row[7],
+            "Invoice description": row[1],
+            "Product ID": int(row[2]) if row[2] is not None else None,
+            "Catalog product": row[3] or "—",
+            "Internal SKU": row[4] or "—",
+            "Supplier code": row[5] or "—",
+            "Barcode": row[6] or "—",
+            "Quantity posted": _decimal_text(row[7]),
+            "Unit cost (JOD)": _decimal_text(row[8]),
+            "Status": row[9],
         }
         for row in line_rows
     ]

@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal
-from typing import Any
+from typing import Any, Mapping, Sequence
 
 from database import DatabaseSettings, connect
 from inventory_lookup import normalize_product_name
@@ -35,6 +35,8 @@ def post_invoice(
     original_file_name: str,
     stored_file_path: str,
     settings: DatabaseSettings | None = None,
+    selected_products: Mapping[int, int] | None = None,
+    create_new_line_numbers: Sequence[int] | None = None,
 ) -> PostingResult:
     """Post a complete valid invoice, or roll back every database change."""
 
@@ -85,6 +87,10 @@ def post_invoice(
         )
 
         created_skus: list[str] = []
+        selected_products = selected_products or {}
+        create_new_lines = (
+            None if create_new_line_numbers is None else set(create_new_line_numbers)
+        )
         for item in proposal.items:
             quantity = _required_decimal(item.quantity.value, "quantity")
             unit_cost = _required_decimal(item.unit_purchase_cost.value, "unit purchase cost")
@@ -93,6 +99,12 @@ def post_invoice(
                 connection,
                 supplier_id=supplier_id,
                 item=item,
+                selected_product_id=selected_products.get(item.line_number),
+                create_new=(
+                    None
+                    if create_new_lines is None
+                    else item.line_number in create_new_lines
+                ),
             )
             if created_sku is not None:
                 created_skus.append(created_sku)
@@ -251,6 +263,8 @@ def _resolve_product(
     *,
     supplier_id: int,
     item: InvoiceLineProposal,
+    selected_product_id: int | None = None,
+    create_new: bool | None = None,
 ) -> tuple[int, str | None]:
     supplier_sku = _optional_text(item.supplier_sku.value)
     barcode = _optional_text(item.barcode.value)
@@ -271,7 +285,26 @@ def _resolve_product(
         raise InvoicePostingError(
             f"Line {item.line_number} has conflicting supplier SKU/barcode matches."
         )
+
+    if selected_product_id is not None:
+        if identifier_ids and selected_product_id not in identifier_ids:
+            raise InvoicePostingError(
+                f"Line {item.line_number} selection conflicts with its exact supplier SKU or barcode match."
+            )
+        selected = _find_active_product(cursor, selected_product_id)
+        if selected is None:
+            raise InvoicePostingError(
+                f"The selected catalog product for line {item.line_number} is no longer active."
+            )
+        if barcode is not None:
+            _set_barcode_if_empty(cursor, selected_product_id, barcode, item.line_number)
+        return selected_product_id, None
+
     if identifier_ids:
+        if create_new:
+            raise InvoicePostingError(
+                f"Line {item.line_number} already has an exact supplier SKU or barcode match."
+            )
         return int(next(iter(identifier_ids))), None
 
     name_matches = _find_by_exact_name(cursor, product_name)
@@ -280,7 +313,16 @@ def _resolve_product(
             f"Line {item.line_number} has more than one exact product-name match."
         )
     if name_matches:
+        if create_new:
+            raise InvoicePostingError(
+                f"Line {item.line_number} already has an exact product-name match."
+            )
         return int(name_matches[0][0]), None
+
+    if create_new is False:
+        raise InvoicePostingError(
+            f"Line {item.line_number} has no catalog match. Select a product or approve creating a new product."
+        )
 
     internal_sku = generate_internal_sku(connection)
     cursor.execute(
@@ -294,6 +336,44 @@ def _resolve_product(
     )
     product_id = int(cursor.fetchone()[0])
     return product_id, internal_sku
+
+
+def _find_active_product(cursor: Any, product_id: int) -> tuple[Any, ...] | None:
+    cursor.execute(
+        "SELECT ProductId, Barcode FROM dbo.Products WITH (UPDLOCK, HOLDLOCK) "
+        "WHERE ProductId = ? AND IsActive = 1",
+        product_id,
+    )
+    return cursor.fetchone()
+
+
+def _set_barcode_if_empty(
+    cursor: Any,
+    product_id: int,
+    barcode: str,
+    line_number: int,
+) -> None:
+    product = _find_active_product(cursor, product_id)
+    if product is None:
+        raise InvoicePostingError(
+            f"The selected catalog product for line {line_number} is no longer active."
+        )
+    existing_barcode = product[1]
+    if existing_barcode and existing_barcode != barcode:
+        raise InvoicePostingError(
+            f"The selected catalog product for line {line_number} already has a different barcode."
+        )
+    if not existing_barcode:
+        cursor.execute(
+            "UPDATE dbo.Products SET Barcode = ? "
+            "WHERE ProductId = ? AND IsActive = 1 AND Barcode IS NULL",
+            barcode,
+            product_id,
+        )
+        if cursor.rowcount != 1:
+            raise InvoicePostingError(
+                f"The barcode for line {line_number} could not be assigned to the selected product."
+            )
 
 
 def _find_by_supplier_sku(cursor: Any, supplier_id: int, supplier_sku: str) -> list[tuple[Any, ...]]:

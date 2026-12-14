@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from typing import Any, Callable, Mapping
 
 from dotenv import load_dotenv
@@ -133,6 +134,8 @@ class ToolCallRecord:
     arguments: dict[str, Any]
     result: Any | None = None
     error: str | None = None
+    started_at: str | None = None
+    completed_at: str | None = None
 
 
 @dataclass(frozen=True)
@@ -228,6 +231,7 @@ class OpenAIInvoiceAgent:
                         )
 
                     arguments = _parse_arguments(getattr(function_call, "arguments", ""))
+                    tool_started_at = _utc_timestamp()
                     try:
                         result = tool.handler(arguments)
                         result_text = _tool_result_text(
@@ -235,7 +239,13 @@ class OpenAIInvoiceAgent:
                             self.settings.max_tool_output_chars,
                         )
                         tool_records.append(
-                            ToolCallRecord(name=name, arguments=arguments, result=result)
+                            ToolCallRecord(
+                                name=name,
+                                arguments=arguments,
+                                result=result,
+                                started_at=tool_started_at,
+                                completed_at=_utc_timestamp(),
+                            )
                         )
                     except Exception as error:
                         result_text = json.dumps(
@@ -250,6 +260,8 @@ class OpenAIInvoiceAgent:
                                 name=name,
                                 arguments=arguments,
                                 error=str(error),
+                                started_at=tool_started_at,
+                                completed_at=_utc_timestamp(),
                             )
                         )
 
@@ -298,6 +310,10 @@ def _positive_int_from_env(name: str, default: int) -> int:
     if parsed < 1:
         raise InvoiceAgentError(f"{name} must be a positive integer.")
     return parsed
+
+
+def _utc_timestamp() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
 def _parse_arguments(arguments: str) -> dict[str, Any]:

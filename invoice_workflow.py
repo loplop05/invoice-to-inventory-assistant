@@ -1,10 +1,10 @@
-"""Controlled automatic flow from extraction to posting or quarantine."""
+"""Controlled flow from an approved invoice draft to posting or quarantine."""
 
 from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Sequence
+from typing import Mapping, Sequence
 from uuid import uuid4
 
 from database import DatabaseSettings
@@ -25,16 +25,23 @@ from invoice_quarantine import (
 class InvoiceWorkflowError(RuntimeError):
     """A workflow failure that needs attention outside normal posting."""
 
+    def __init__(self, message: str, *, result: "WorkflowResult | None" = None) -> None:
+        super().__init__(message)
+        self.result = result
+
 
 @dataclass(frozen=True)
 class WorkflowResult:
-    """The automatic terminal result shown by the Streamlit app."""
+    """The terminal result returned by an approved workflow action."""
 
     status: str
     invoice_id: int | None
     stored_file_path: str | None
     message: str
     issues: tuple[str, ...]
+    duplicate_of_invoice_id: int | None = None
+    line_count: int = 0
+    created_internal_skus: tuple[str, ...] = ()
 
 
 def process_extracted_invoice(
@@ -44,8 +51,10 @@ def process_extracted_invoice(
     agent_run: AgentRun,
     settings: DatabaseSettings | None = None,
     record_run: bool = True,
+    selected_products: Mapping[int, int] | None = None,
+    create_new_line_numbers: Sequence[int] | None = None,
 ) -> WorkflowResult:
-    """Post a valid extraction or quarantine the complete original file."""
+    """Post an approved, valid extraction or quarantine the complete invoice."""
 
     source_file = _safe_inbox_file(source_path)
     issues = tuple(str(issue) for issue in agent_run.validation_issues)
@@ -66,6 +75,8 @@ def process_extracted_invoice(
             original_file_name=original_file_name,
             stored_file_path=str(processed_file),
             settings=settings,
+            selected_products=selected_products,
+            create_new_line_numbers=create_new_line_numbers,
         )
     except Exception as error:
         _restore_to_inbox(processed_file, source_file)
@@ -100,6 +111,26 @@ def quarantine_failed_upload(
     return record_terminal_run(result, None, settings)
 
 
+def quarantine_extracted_invoice(
+    source_path: str | Path,
+    *,
+    original_file_name: str,
+    agent_run: AgentRun,
+    issue: str,
+    settings: DatabaseSettings | None = None,
+) -> WorkflowResult:
+    """Quarantine a reviewed draft without making inventory changes."""
+
+    result = _quarantine(
+        _safe_inbox_file(source_path),
+        original_file_name=original_file_name,
+        issues=(issue,),
+        proposal=agent_run.proposal,
+        settings=settings,
+    )
+    return record_terminal_run(result, agent_run, settings)
+
+
 def record_terminal_run(
     result: WorkflowResult,
     agent_run: AgentRun | None,
@@ -115,7 +146,8 @@ def record_terminal_run(
         )
     except AgentRunHistoryError as error:
         raise InvoiceWorkflowError(
-            f"{result.status} completed, but run history could not be recorded."
+            f"{result.status} completed for invoice {result.invoice_id}, but run history could not be recorded.",
+            result=result,
         ) from error
     return result
 
@@ -158,6 +190,9 @@ def _posting_result(result: PostingResult, stored_file: Path) -> WorkflowResult:
         stored_file_path=str(stored_file),
         message=message,
         issues=(),
+        duplicate_of_invoice_id=result.duplicate_of_invoice_id,
+        line_count=result.line_count,
+        created_internal_skus=result.created_internal_skus,
     )
 
 
@@ -170,7 +205,7 @@ def _quarantine_result(
         invoice_id=result.invoice_id,
         stored_file_path=result.stored_file_path,
         message=(
-            "Invoice quarantined automatically; no inventory changes were made. "
+            "Invoice quarantined; no inventory changes were made. "
             f"Recorded {result.issue_count} issue(s)."
         ),
         issues=tuple(issues),

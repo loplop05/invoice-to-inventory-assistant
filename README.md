@@ -2,26 +2,29 @@
 
 A beginner-friendly MVP project using Python, Streamlit, and SQL Server.
 
-## Current milestone
+## Current implementation
 
-The current prototype provides a browser page for uploading English PDF and image invoices. It saves uploads under the data/inbox folder with a unique filename. It reads selectable PDF text directly and uses Tesseract OCR on scanned PDF pages and photos, then displays the raw text page by page.
+The Streamlit app accepts English PDFs and invoice photos, saves each upload under `data/inbox`, reads selectable PDF text, and uses Tesseract OCR for scanned pages. The OpenAI Responses API extracts invoice fields with source evidence. The Invoice Agent Workbench shows invoice details and source text beside the line review, performs read-only SQL catalog and duplicate lookups, and lets the reviewer resolve uncertain matches.
 
-Automatic agent tool use, product matching, stock updates, duplicate handling, evaluation history, and automatic quarantine are planned for following milestones. They are not implemented yet. No human correction or approval step is part of the agreed MVP. The sample_invoices folder contains ten fictional JOD invoices: five digital PDFs and five image-based scans.
+Inventory changes require the explicit **Approve and post invoice** action. Reviewers can select an existing catalog item or explicitly request a new product for an unmatched line. Python revalidates the complete invoice and posts it atomically; duplicates are skipped and recorded, and invalid or unreadable invoices can be quarantined without stock changes. The result uses the backend status and SQL invoice-line details. Review drafts and live reviewer activity are held in the current Streamlit session; they are not yet durable across browser restarts. The `sample_invoices` folder contains ten fictional JOD invoices.
 
 ## Project structure
 
-- app.py — upload page and local file saving
+- app.py — Invoice Agent Workbench, upload/review flow, and inventory/history views
 - document_reader.py — digital PDF text extraction and Tesseract OCR
+- invoice_agent.py — structured OpenAI extraction and recorded tool-call results
+- invoice_workflow.py / invoice_posting.py — approval workflow and atomic SQL posting
+- inventory_views.py — inventory, invoice history, and bounded catalog search
 - AGENTS.md — Codex architecture, requirements, and coding rules
 - AI_AGENT_SCOPE.md — proposed AI agent capabilities and boundaries
-- sql/schema.sql — proposed SQL Server tables
+- sql/schema.sql — SQL Server tables and posting safeguards
 - data/inbox — uploaded files waiting for processing
-- data/quarantine — invoices the agent could not safely process automatically
+- data/quarantine — invoices that failed processing or were explicitly quarantined during review
 - data/processed — files successfully processed
 - sample_invoices — ten fictional English invoices for OCR practice
 - requirements.txt — Python packages
 
-## Run the upload milestone
+## Run locally
 
 1. Install Python.
 2. Open a terminal in this project folder.
@@ -37,19 +40,12 @@ Tesseract is a separate computer program; installing the Python packages alone i
 
 Uploaded files are local working data and are ignored by Git.
 
-## SQL Server schema
+## SQL Server
 
-Create a database named InvoiceInventoryAssistant in SQL Server Management Studio, select that database, and run sql/schema.sql once.
+Configure the connection in a local `.env` file using `.env.example`; do not commit credentials. `sql/schema.sql` defines the inventory, invoices, line items, issues, and run history. The app uses parameterized read queries and the controlled posting service owns SQL writes. Internal SKUs stay separate from supplier codes and barcodes.
 
-The schema keeps the generated internal SKU separate from supplier SKUs and barcodes. It also stores invoice lines, duplicate references, and processing issues. The app does not connect to SQL Server yet; database connectivity is a later milestone.
+## Remaining work
 
-## Planned milestones
-
-1. Upload, save, and read invoice text.
-2. Connect to SQL Server and create/read inventory records.
-3. Extract invoice headers and line items from the raw text.
-4. Match products, generate internal SKUs for new products, and detect duplicates.
-5. Apply stock updates and purchase costs safely.
-6. Add the bounded agent tools, independent validation, and atomic posting service.
-7. Automatically quarantine whole invoices that fail validation, then record run history for self-evaluation.
-8. Choose and add a safe learning method after the validation approach is defined.
+- Run a live Streamlit review and posting check when Ammar requests implementation verification.
+- Add durable pending-review drafts and a persisted activity feed if the workbench must survive browser restarts or support multiple reviewers resuming the same invoice.
+- Add a catalog-master correction flow for supplier SKU/barcode conflicts; the current workbench blocks those conflicts and explains that the catalog identifiers need correction.

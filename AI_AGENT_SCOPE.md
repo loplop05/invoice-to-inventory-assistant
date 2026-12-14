@@ -2,7 +2,7 @@
 
 ## Purpose
 
-The agent processes invoices with approved tools, checks its own results, and either posts a fully validated invoice or quarantines the whole invoice. The normal workflow does not require a person to correct fields or approve stock changes.
+The agent extracts invoice fields and uses approved read-only tools. It does not decide whether inventory is posted. A person reviews the draft, resolves catalog matches, and explicitly approves before any inventory update.
 
 The agent can request actions through tools, but it does not get unrestricted SQL access. Python services enforce the inventory rules and carry out database changes.
 
@@ -11,10 +11,11 @@ The agent can request actions through tools, but it does not get unrestricted SQ
 1. Read invoice text. Use OCR again with adjusted settings when the first read is incomplete.
 2. Extract supplier, invoice number and date, and each item's description, supplier SKU or barcode, quantity, and unit purchase cost. Keep evidence and page references for extracted values.
 3. Use tools to look up the supplier, search inventory by barcode or supplier SKU, search exact product names, and check whether the invoice is a duplicate.
-4. Validate the complete invoice, including required fields, positive quantities, nonnegative costs, product-match uniqueness, duplicate status, and any totals printed on the invoice.
-5. If every required check passes, call the controlled posting tool. The Python inventory service rechecks the rules and posts all changes in one SQL transaction.
-6. If the agent cannot resolve a problem after its allowed attempts, quarantine the entire original invoice, write an issue record, and make no inventory changes.
-7. Record the extraction, evidence, validation results, tool outcomes, and final status so later runs can be evaluated.
+4. Validate the complete invoice, including required fields, positive quantities, nonnegative costs, duplicate status, and any totals printed on the invoice.
+5. Show the proposal, evidence, line matches, validation warnings, and actual tool results in the Invoice Agent Workbench. The reviewer may select an existing catalog item or explicitly request the existing new-product behavior for an unmatched row.
+6. Post only after the reviewer selects “Approve and post invoice.” Python rechecks the source, full proposal, duplicate status, and selected products, then posts all lines in one SQL transaction.
+7. If reading or extraction fails, keep the existing whole-invoice quarantine behavior. During review, the reviewer can retry extraction or explicitly quarantine the entire draft; neither path changes stock.
+8. Record the extraction, evidence, validation results, tool outcomes, and final status so later runs can be evaluated.
 
 An invoice is atomic in the MVP: if one required line is uncertain or invalid, do not post the other lines from that invoice.
 
@@ -34,10 +35,10 @@ Tools are small Python functions exposed to the agent. They are the only way it 
 ### Controlled action tools
 
 - `validate_invoice()`: check the already-extracted proposal against deterministic rules and the saved source file. It returns issues and a short-lived `validation_id`, without changing inventory.
-- `post_validated_invoice(validation_id)`: available only for the current passing validation. The Python posting service rechecks the source and duplicate status, applies inventory updates in one transaction, creates unmatched products with unique internal SKUs, updates purchase cost, and leaves selling price unchanged.
+- `post_validated_invoice(validation_id)`: available only for the current passing validation and a session that carries an explicit reviewer approval flag. The Python posting service rechecks the source and duplicate status, applies inventory updates in one transaction, creates only reviewer-approved unmatched products with unique internal SKUs, updates purchase cost, and leaves selling price unchanged.
 - `quarantine_invoice(validation_id)`: available only for the current failed validation. It moves the complete original file to `data/quarantine` and logs the deterministic issues without changing stock.
 
-The model is offered these three actions in a small, bounded call after extraction. If that call fails or stops without a terminal action, the deterministic Python workflow completes the same post-or-quarantine decision. This adds up to two short API round trips in the normal action path. Tool arguments cannot select another file, alter the proposal, or provide SQL.
+The current workbench extraction path exposes only OCR and read-only lookup tools. It does not offer posting or quarantine tools to the extraction agent. `controlled_agent_tools.py` remains a bounded helper for a separately approved action session; it rejects action calls when the explicit reviewer approval flag is absent. Tool arguments cannot select another file, alter the proposal, or provide SQL.
 
 The agent must never receive raw SQL execution, database credentials, or a general-purpose file-system tool. The app services validate tool arguments and enforce permissions.
 
@@ -45,7 +46,7 @@ Extraction API failures get one retry before the upload is quarantined. Only an 
 
 ## Automatic quarantine rules
 
-After the configured retry limit, quarantine the entire invoice when any required header or line field is missing or unclear, OCR cannot read necessary content, product matching is ambiguous, duplicate status cannot be determined, or validation fails. Quarantine means the file is stored separately and an issue is logged; it does not mean a person must review it. The file remains unposted unless a later, separately designed automated recovery process can resolve it.
+Unreadable files and failed extraction can still be quarantined automatically after the configured retries. A readable proposal with validation warnings stays in the review workbench, where the user can retry extraction or explicitly quarantine the whole invoice. Ambiguous catalog identifiers block posting until the catalog data is corrected. Quarantine means the file is stored separately and an issue is logged; it does not change inventory.
 
 Do not invent invoice numbers, quantities, costs, supplier codes, or product matches. Do not post only the clear lines of a partly uncertain invoice.
 
