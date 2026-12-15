@@ -38,7 +38,7 @@ Tools are small Python functions exposed to the agent. They are the only way it 
 - `post_validated_invoice(validation_id)`: available only for the current passing validation and a session that carries an explicit reviewer approval flag. The Python posting service rechecks the source and duplicate status, applies inventory updates in one transaction, creates only reviewer-approved unmatched products with unique internal SKUs, updates purchase cost, and leaves selling price unchanged.
 - `quarantine_invoice(validation_id)`: available only for the current failed validation. It moves the complete original file to `data/quarantine` and logs the deterministic issues without changing stock.
 
-The current workbench extraction path exposes only OCR and read-only lookup tools. It does not offer posting or quarantine tools to the extraction agent. `controlled_agent_tools.py` remains a bounded helper for a separately approved action session; it rejects action calls when the explicit reviewer approval flag is absent. Tool arguments cannot select another file, alter the proposal, or provide SQL.
+The current workbench extraction path exposes only OCR and read-only lookup tools. It does not offer posting or quarantine tools to the extraction agent. `invoice_app/controlled_agent_tools.py` remains a bounded helper for a separately approved action session; it rejects action calls when the explicit reviewer approval flag is absent. Tool arguments cannot select another file, alter the proposal, or provide SQL.
 
 The agent must never receive raw SQL execution, database credentials, or a general-purpose file-system tool. The app services validate tool arguments and enforce permissions.
 

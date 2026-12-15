@@ -10,19 +10,14 @@ Inventory changes require the explicit **Approve and post invoice** action. Revi
 
 ## Project structure
 
-- app.py — Invoice Agent Workbench, upload/review flow, and inventory/history views
-- document_reader.py — digital PDF text extraction and Tesseract OCR
-- invoice_agent.py — structured OpenAI extraction and recorded tool-call results
-- invoice_workflow.py / invoice_posting.py — approval workflow and atomic SQL posting
-- inventory_views.py — inventory, invoice history, and bounded catalog search
-- AGENTS.md — Codex architecture, requirements, and coding rules
-- AI_AGENT_SCOPE.md — proposed AI agent capabilities and boundaries
-- sql/schema.sql — SQL Server tables and posting safeguards
-- data/inbox — uploaded files waiting for processing
-- data/quarantine — invoices that failed processing or were explicitly quarantined during review
-- data/processed — files successfully processed
-- sample_invoices — ten fictional English invoices for OCR practice
-- requirements.txt — Python packages
+- `app.py` - Streamlit entry point and workbench.
+- `invoice_app/` - OCR, extraction, validation, database, inventory, and posting modules.
+- `docs/` - project handoff, checklist, AI scope, and startup guide.
+- `evaluation/` - known answers, evaluation script, and saved reports.
+- `sample_invoices/` - fictional sample PDFs and notes; scan images are in `source_images/`.
+- `sql/` - SQL Server schema and migrations.
+- `data/inbox`, `data/processed`, and `data/quarantine` - local invoice working folders.
+- `requirements.txt` and `.env.example` - Python dependencies and portable settings.
 
 ## Run locally
 

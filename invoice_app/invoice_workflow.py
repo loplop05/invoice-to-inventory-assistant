@@ -7,15 +7,15 @@ from pathlib import Path
 from typing import Mapping, Sequence
 from uuid import uuid4
 
-from database import DatabaseSettings
-from agent_run_history import AgentRunHistoryError, record_agent_run
-from invoice_agent import AgentRun
-from invoice_models import InvoiceProposal
-from invoice_posting import (
+from invoice_app.database import DatabaseSettings
+from invoice_app.agent_run_history import AgentRunHistoryError, record_agent_run
+from invoice_app.invoice_agent import AgentRun
+from invoice_app.invoice_models import InvoiceProposal
+from invoice_app.invoice_posting import (
     PostingResult,
     post_invoice,
 )
-from invoice_quarantine import (
+from invoice_app.invoice_quarantine import (
     InvoiceQuarantineError,
     QuarantineResult,
     quarantine_invoice,
@@ -213,7 +213,7 @@ def _quarantine_result(
 
 
 def _safe_inbox_file(source_path: str | Path) -> Path:
-    inbox_root = (Path(__file__).resolve().parent / "data" / "inbox").resolve()
+    inbox_root = (Path(__file__).resolve().parent.parent / "data" / "inbox").resolve()
     source_file = Path(source_path).resolve()
     if source_file.parent != inbox_root or not source_file.is_file():
         raise InvoiceWorkflowError("The invoice must be an existing file directly inside data/inbox.")
@@ -221,7 +221,7 @@ def _safe_inbox_file(source_path: str | Path) -> Path:
 
 
 def _move_to_processed(source_file: Path) -> Path:
-    processed_root = (Path(__file__).resolve().parent / "data" / "processed").resolve()
+    processed_root = (Path(__file__).resolve().parent.parent / "data" / "processed").resolve()
     processed_root.mkdir(parents=True, exist_ok=True)
     target_file = processed_root / f"{source_file.stem}_processed_{uuid4().hex[:8]}{source_file.suffix}"
     try:

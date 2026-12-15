@@ -7,26 +7,26 @@ from uuid import uuid4
 
 import streamlit as st
 
-from agent_tools import create_inventory_lookup_tools
-from database import DatabaseConfigurationError, DatabaseSettings
-from document_reader import DocumentReadError, InvoiceReading, read_invoice
-from document_tools import create_ocr_retry_tool
-from invoice_agent import AgentRun, InvoiceAgentError, OpenAIInvoiceAgent
-from invoice_models import EvidenceField, InvoiceLineProposal, InvoiceProposal
-from invoice_posting import InvoicePostingError
-from invoice_workflow import (
+from invoice_app.agent_tools import create_inventory_lookup_tools
+from invoice_app.database import DatabaseConfigurationError, DatabaseSettings
+from invoice_app.document_reader import DocumentReadError, InvoiceReading, read_invoice
+from invoice_app.document_tools import create_ocr_retry_tool
+from invoice_app.invoice_agent import AgentRun, InvoiceAgentError, OpenAIInvoiceAgent
+from invoice_app.invoice_models import EvidenceField, InvoiceLineProposal, InvoiceProposal
+from invoice_app.invoice_posting import InvoicePostingError
+from invoice_app.invoice_workflow import (
     InvoiceWorkflowError, WorkflowResult, process_extracted_invoice,
     quarantine_extracted_invoice, quarantine_failed_upload,
 )
-from inventory_lookup import (
+from invoice_app.inventory_lookup import (
     check_duplicate, find_product_by_barcode, find_product_by_exact_name,
     find_supplier, find_supplier_product_code,
 )
-from inventory_views import (
+from invoice_app.inventory_views import (
     InventoryViewError, load_inventory, load_invoice_details,
     load_invoice_history, search_catalog_products,
 )
-from rag_client import RagSettings, create_rag_context_tool
+from invoice_app.rag_client import RagSettings, create_rag_context_tool
 
 
 st.set_page_config(

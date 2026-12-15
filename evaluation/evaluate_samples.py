@@ -15,13 +15,13 @@ from pathlib import Path
 import re
 import unicodedata
 
-from agent_tools import create_inventory_lookup_tools
-from database import DatabaseConfigurationError, DatabaseSettings
-from document_reader import DocumentReadError, read_invoice
-from invoice_agent import InvoiceAgentError, OpenAIInvoiceAgent
-from invoice_models import InvoiceProposal
-from rag_client import RagSettings, create_rag_context_tool
-from source_validation import validate_source_file
+from invoice_app.agent_tools import create_inventory_lookup_tools
+from invoice_app.database import DatabaseConfigurationError, DatabaseSettings
+from invoice_app.document_reader import DocumentReadError, read_invoice
+from invoice_app.invoice_agent import InvoiceAgentError, OpenAIInvoiceAgent
+from invoice_app.invoice_models import InvoiceProposal
+from invoice_app.rag_client import RagSettings, create_rag_context_tool
+from invoice_app.source_validation import validate_source_file
 
 
 PROJECT_DIR = Path(__file__).resolve().parent.parent

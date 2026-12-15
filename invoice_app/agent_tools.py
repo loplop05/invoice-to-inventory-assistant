@@ -4,9 +4,9 @@ from __future__ import annotations
 
 from typing import Any
 
-from database import DatabaseSettings
-from invoice_agent import AgentTool
-from inventory_lookup import (
+from invoice_app.database import DatabaseSettings
+from invoice_app.invoice_agent import AgentTool
+from invoice_app.inventory_lookup import (
     check_duplicate,
     find_product_by_barcode,
     find_product_by_exact_name,

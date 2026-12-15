@@ -8,8 +8,8 @@ from pathlib import Path
 import re
 import unicodedata
 
-from document_reader import DocumentReadError, InvoiceReading, read_invoice
-from invoice_models import EvidenceField, InvoiceProposal
+from invoice_app.document_reader import DocumentReadError, InvoiceReading, read_invoice
+from invoice_app.invoice_models import EvidenceField, InvoiceProposal
 
 
 SECOND_OCR_PSM = 4

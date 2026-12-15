@@ -11,8 +11,8 @@ from typing import Any, Callable, Mapping
 from dotenv import load_dotenv
 from openai import OpenAI
 
-from document_reader import read_invoice
-from invoice_models import InvoiceProposal, normalize_invoice_codes, validate_invoice_proposal
+from invoice_app.document_reader import read_invoice
+from invoice_app.invoice_models import InvoiceProposal, normalize_invoice_codes, validate_invoice_proposal
 
 
 class InvoiceAgentError(RuntimeError):

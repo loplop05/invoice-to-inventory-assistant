@@ -7,11 +7,11 @@ from datetime import date
 from decimal import Decimal
 from typing import Any, Mapping, Sequence
 
-from database import DatabaseSettings, connect
-from inventory_lookup import normalize_product_name
-from inventory_service import generate_internal_sku
-from invoice_models import InvoiceLineProposal, InvoiceProposal, validate_invoice_proposal
-from source_validation import validate_source_file
+from invoice_app.database import DatabaseSettings, connect
+from invoice_app.inventory_lookup import normalize_product_name
+from invoice_app.inventory_service import generate_internal_sku
+from invoice_app.invoice_models import InvoiceLineProposal, InvoiceProposal, validate_invoice_proposal
+from invoice_app.source_validation import validate_source_file
 
 
 class InvoicePostingError(RuntimeError):

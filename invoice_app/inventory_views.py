@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from database import DatabaseSettings, connect
+from invoice_app.database import DatabaseSettings, connect
 
 
 class InventoryViewError(RuntimeError):

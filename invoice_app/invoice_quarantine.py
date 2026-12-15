@@ -8,11 +8,11 @@ from pathlib import Path
 from typing import Any, Sequence
 from uuid import uuid4
 
-from database import DatabaseSettings, connect
-from invoice_models import InvoiceProposal
+from invoice_app.database import DatabaseSettings, connect
+from invoice_app.invoice_models import InvoiceProposal
 
 
-PROJECT_DIR = Path(__file__).resolve().parent
+PROJECT_DIR = Path(__file__).resolve().parent.parent
 INBOX_DIR = PROJECT_DIR / "data" / "inbox"
 QUARANTINE_DIR = PROJECT_DIR / "data" / "quarantine"
 

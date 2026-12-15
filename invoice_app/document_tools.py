@@ -5,8 +5,8 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-from document_reader import InvoiceReading, read_invoice_page
-from invoice_agent import AgentTool
+from invoice_app.document_reader import InvoiceReading, read_invoice_page
+from invoice_app.invoice_agent import AgentTool
 
 
 RETRY_DPI = 450

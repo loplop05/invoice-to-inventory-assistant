@@ -7,8 +7,8 @@ import json
 import os
 from typing import Any
 
-from database import DatabaseSettings, connect
-from invoice_agent import AgentRun
+from invoice_app.database import DatabaseSettings, connect
+from invoice_app.invoice_agent import AgentRun
 
 
 class AgentRunHistoryError(RuntimeError):

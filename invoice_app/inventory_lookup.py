@@ -6,7 +6,7 @@ import re
 import unicodedata
 from typing import Any
 
-from database import DatabaseSettings, connect
+from invoice_app.database import DatabaseSettings, connect
 
 
 def normalize_product_name(value: str) -> str:

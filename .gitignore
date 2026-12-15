@@ -6,3 +6,4 @@ data/quarantine/
 data/processed/
 __pycache__/
 *.py[cod]
+tmp/

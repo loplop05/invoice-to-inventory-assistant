@@ -8,8 +8,8 @@ from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
-from database import DatabaseSettings
-from invoice_agent import (
+from invoice_app.database import DatabaseSettings
+from invoice_app.invoice_agent import (
     AgentRun,
     AgentTool,
     InvoiceAgentError,
@@ -19,14 +19,14 @@ from invoice_agent import (
     _parse_arguments,
     _tool_result_text,
 )
-from invoice_models import validate_invoice_proposal
-from invoice_workflow import (
+from invoice_app.invoice_models import validate_invoice_proposal
+from invoice_app.invoice_workflow import (
     InvoiceWorkflowError,
     WorkflowResult,
     process_extracted_invoice,
     record_terminal_run,
 )
-from source_validation import validate_source_file
+from invoice_app.source_validation import validate_source_file
 
 
 ACTION_INSTRUCTIONS = """

@@ -11,7 +11,7 @@ from urllib.request import Request, urlopen
 
 from dotenv import load_dotenv
 
-from invoice_agent import AgentTool
+from invoice_app.invoice_agent import AgentTool
 
 
 class RagClientError(RuntimeError):
