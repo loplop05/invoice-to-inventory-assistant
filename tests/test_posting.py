@@ -1,0 +1,235 @@
+"""Exercise Python transaction and mapping contracts with recording mock cursors.
+
+These checks cannot prove SQL Server lock, constraint, or rollback behavior.
+"""
+
+from decimal import Decimal
+from unittest.mock import MagicMock, patch
+
+from invoice_app import inventory_lookup, invoice_posting as posting
+from invoice_app.database import DatabaseSettings, connect
+from invoice_app.inventory_service import generate_internal_sku
+from tests.helpers import OfflineTestCase, field, proposal
+
+
+class PostingTests(OfflineTestCase):
+    def setUp(self):
+        super().setUp()
+        self.connection = MagicMock()
+        self.cursor = self.connection.cursor.return_value
+        self.cursor.rowcount = 1
+        self.cursor.fetchone.side_effect = [(2,), None, (10,)]
+        self.cursor.fetchall.return_value = [(5, "EXISTING-5")]
+        self.connect = self.enterContext(patch("invoice_app.invoice_posting.connect", return_value=self.connection))
+        self.source_check = self.enterContext(patch("invoice_app.invoice_posting.validate_source_file", return_value=[]))
+
+    def post(self, draft=None, **choices):
+        return posting.post_invoice(
+            draft or proposal(), original_file_name="fictional.pdf",
+            stored_file_path="fictional.pdf", **choices,
+        )
+
+    def statements(self):
+        return [call.args for call in self.cursor.execute.call_args_list]
+
+    def test_validation_and_source_failures_happen_before_connection(self):
+        draft = proposal()
+        draft.items[0].quantity = field("0")
+        with self.assertRaises(posting.InvoicePostingError):
+            self.post(draft)
+        self.connect.assert_not_called()
+        self.source_check.return_value = ["source is uncertain"]
+        with self.assertRaisesRegex(posting.InvoicePostingError, "source is uncertain"):
+            self.post()
+        self.connect.assert_not_called()
+
+    def test_success_commits_lines_stock_cost_and_mapping_provenance_together(self):
+        result = self.post(create_new_line_numbers=[])
+        self.assertEqual((result.status, result.invoice_id, result.line_count), ("Processed", 10, 1))
+        statements = self.statements()
+        duplicate_query = next(args for args in statements if "SELECT TOP 1 InvoiceId" in args[0])
+        self.assertIn("UPDLOCK, HOLDLOCK", duplicate_query[0])
+        self.assertIn("Status = N'Processed'", duplicate_query[0])
+        self.assertEqual(duplicate_query[1:], (2, "INV-42"))
+        stock = next(args for args in statements if "SET QuantityOnHand" in args[0])
+        self.assertEqual(stock[1:], (Decimal("3"), Decimal("0.10"), 5))
+        self.assertIsInstance(stock[1], Decimal)
+        self.assertIsInstance(stock[2], Decimal)
+        mapping = next(args for args in statements if "INSERT INTO dbo.SupplierProductCodes" in args[0])
+        self.assertIn("SourceInvoiceId", mapping[0])
+        self.assertEqual(mapping[1:], (2, 5, "PEN-1", 10, 2, "PEN-1"))
+        self.assertTrue(any("INSERT INTO dbo.InvoiceLines" in args[0] for args in statements))
+        self.assertIn("SET Status = N'Processed'", statements[-1][0])
+        self.assertTrue(all("SellingPrice" not in args[0] for args in statements))
+        self.connection.commit.assert_called_once_with()
+        self.connection.rollback.assert_not_called()
+        self.connection.close.assert_called_once_with()
+        self.assertEqual(self.connection.mock_calls[-2][0], "commit")
+
+    def test_duplicate_is_recorded_before_any_product_or_mapping_write(self):
+        self.cursor.fetchone.side_effect = [(2,), (7, "Processed"), (11,)]
+        result = self.post()
+        self.assertEqual((result.status, result.duplicate_of_invoice_id, result.line_count), ("Duplicate", 7, 0))
+        statements = self.statements()
+        self.assertIn("N'Duplicate'", statements[-1][0])
+        self.assertEqual(statements[-1][-1], 7)
+        for args in statements:
+            self.assertNotIn("dbo.Products", args[0])
+            self.assertNotIn("dbo.InvoiceLines", args[0])
+            self.assertNotIn("dbo.SupplierProductCodes", args[0])
+        self.connection.commit.assert_called_once()
+        self.connection.rollback.assert_not_called()
+        self.connection.close.assert_called_once()
+
+    def test_later_line_failure_rolls_back_including_earlier_mapping(self):
+        draft = proposal()
+        draft.items.append(draft.items[0].model_copy(deep=True, update={"line_number": 2}))
+        draft.subtotal, draft.total = field("0.60"), field("0.62")
+        line_inserts = 0
+
+        def execute(query, *parameters):
+            nonlocal line_inserts
+            if "INSERT INTO dbo.InvoiceLines" in query:
+                line_inserts += 1
+                if line_inserts == 2:
+                    raise RuntimeError("forced second-line failure")
+            return self.cursor
+
+        self.cursor.execute.side_effect = execute
+        with self.assertRaisesRegex(posting.InvoicePostingError, "rolled back"):
+            self.post(draft)
+        self.assertEqual(line_inserts, 2)
+        self.assertTrue(any("INSERT INTO dbo.SupplierProductCodes" in args[0] for args in self.statements()))
+        self.assertFalse(any("SET Status = N'Processed'" in args[0] for args in self.statements()))
+        self.connection.commit.assert_not_called()
+        self.connection.rollback.assert_called_once()
+        self.connection.close.assert_called_once()
+
+    def test_commit_failure_rolls_back_and_closes(self):
+        self.connection.commit.side_effect = RuntimeError("forced commit failure")
+        with self.assertRaises(posting.InvoicePostingError):
+            self.post()
+        self.connection.rollback.assert_called_once()
+        self.connection.close.assert_called_once()
+
+    def test_inactive_product_update_rolls_back_before_lines_and_mapping(self):
+        self.cursor.rowcount = 0
+        with self.assertRaisesRegex(posting.InvoicePostingError, "could not be updated"):
+            self.post()
+        self.assertFalse(any("INSERT INTO dbo.InvoiceLines" in args[0] for args in self.statements()))
+        self.connection.commit.assert_not_called()
+        self.connection.rollback.assert_called_once()
+
+
+class MatchingTests(OfflineTestCase):
+    def setUp(self):
+        super().setUp()
+        self.connection = MagicMock()
+        self.cursor = self.connection.cursor.return_value
+        self.cursor.rowcount = 1
+
+    def resolve(self, item=None, **choices):
+        return posting._resolve_product(
+            self.cursor, self.connection, supplier_id=2,
+            item=item or proposal().items[0], **choices,
+        )
+
+    def test_identifier_match_precedes_exact_name(self):
+        self.cursor.fetchall.return_value = [(5, "EXISTING-5")]
+        self.assertEqual(self.resolve(create_new=False), (5, None))
+        self.assertEqual(self.cursor.fetchall.call_count, 1)
+
+    def test_conflicting_identifiers_and_reviewer_override_are_blocked(self):
+        item = proposal().items[0]
+        item.barcode = field("4006381333931")
+        self.cursor.fetchall.side_effect = [[(5, "A")], [(6, "B")]]
+        with self.assertRaisesRegex(posting.InvoicePostingError, "conflicting supplier SKU/barcode"):
+            self.resolve(item)
+        self.cursor.fetchall.side_effect = None
+        self.cursor.fetchall.return_value = [(5, "A")]
+        with self.assertRaisesRegex(posting.InvoicePostingError, "selection conflicts"):
+            self.resolve(selected_product_id=6)
+
+    def test_reviewer_selection_is_rechecked_for_active_product(self):
+        self.cursor.fetchall.return_value = []
+        self.cursor.fetchone.return_value = None
+        with self.assertRaisesRegex(posting.InvoicePostingError, "no longer active"):
+            self.resolve(selected_product_id=8)
+        self.cursor.fetchone.return_value = (8, None)
+        self.assertEqual(self.resolve(selected_product_id=8), (8, None))
+
+    def test_exact_normalized_name_and_ambiguous_matches(self):
+        self.cursor.fetchall.side_effect = [[], [(8, "A", "BLUE-pen"), (9, "B", "Black Pen")]]
+        self.assertEqual(self.resolve(create_new=False), (8, None))
+        self.cursor.fetchall.side_effect = [[], [(8, "A", "Blue Pen"), (9, "B", "BLUE PEN")]]
+        with self.assertRaisesRegex(posting.InvoicePostingError, "more than one exact"):
+            self.resolve()
+
+    def test_explicit_new_product_choice_and_legacy_default(self):
+        # Preserve the service's current None default; the workbench passes an
+        # explicit list. Changing this contract belongs to a later decision.
+        self.cursor.fetchall.return_value = []
+        with self.assertRaisesRegex(posting.InvoicePostingError, "approve creating"):
+            self.resolve(create_new=False)
+        for choice in (True, None):
+            with self.subTest(choice=choice), patch(
+                "invoice_app.invoice_posting.generate_internal_sku", return_value="NEW-000001",
+            ):
+                self.cursor.fetchone.return_value = (12,)
+                self.assertEqual(self.resolve(create_new=choice), (12, "NEW-000001"))
+                sql, *parameters = self.cursor.execute.call_args.args
+                self.assertIn("INSERT INTO dbo.Products", sql)
+                self.assertNotIn("SellingPrice", sql)
+                self.assertEqual(parameters, ["NEW-000001", "Blue Pen", None])
+
+    def test_new_product_cannot_replace_existing_identifier_or_name(self):
+        for rows in ([[(5, "A")]], [[], [(8, "A", "Blue Pen")]]):
+            with self.subTest(rows=rows):
+                self.cursor.fetchall.side_effect = rows
+                with self.assertRaisesRegex(posting.InvoicePostingError, "already has an exact"):
+                    self.resolve(create_new=True)
+
+    def test_barcode_assignment_rejects_conflicting_catalog_barcode(self):
+        self.cursor.fetchone.return_value = (8, "existing-barcode")
+        with self.assertRaisesRegex(posting.InvoicePostingError, "different barcode"):
+            posting._set_barcode_if_empty(self.cursor, 8, "new-barcode", 1)
+
+    def test_generated_sku_skips_collision_and_bounds_retries(self):
+        self.cursor.fetchone.side_effect = [(1,), (1,), (2,), None]
+        self.assertEqual(generate_internal_sku(self.connection), "NEW-000002")
+        self.cursor.fetchone.side_effect = [(3,), (1,)] * 10
+        with self.assertRaisesRegex(RuntimeError, "after ten attempts"):
+            generate_internal_sku(self.connection)
+        self.cursor.fetchone.side_effect = [(1000000,)]
+        with self.assertRaisesRegex(RuntimeError, "No internal"):
+            generate_internal_sku(self.connection)
+
+    def test_duplicate_lookup_parameters_and_processed_only_filter(self):
+        self.connection.__enter__.return_value = self.connection
+        self.cursor.fetchone.return_value = (7, 2, "INV-42", "Processed", None)
+        with patch("invoice_app.inventory_lookup.connect", return_value=self.connection):
+            result = inventory_lookup.check_duplicate(2, " INV-42 ", exclude_invoice_id=10)
+        sql, parameters = self.cursor.execute.call_args.args
+        self.assertEqual(parameters, [2, "INV-42", 10])
+        self.assertIn("Status = N'Processed'", sql)
+        self.assertIn("InvoiceId <> ?", sql)
+        self.assertTrue(result["is_duplicate"])
+        self.assertEqual(result["existing_invoice"]["invoice_id"], 7)
+        self.cursor.fetchone.return_value = None
+        with patch("invoice_app.inventory_lookup.connect", return_value=self.connection):
+            result = inventory_lookup.check_duplicate(2, "x'; DROP TABLE dbo.Products;--")
+        sql, parameters = self.cursor.execute.call_args.args
+        self.assertNotIn("DROP TABLE", sql)
+        self.assertIn("DROP TABLE", parameters[1])
+        self.assertFalse(result["is_duplicate"])
+
+
+class ConnectionContractTests(OfflineTestCase):
+    def test_posting_connections_default_to_manual_commit(self):
+        settings = DatabaseSettings(
+            server="offline", database="OfflineOnly", driver="ODBC Driver 18 for SQL Server",
+            auth="windows", trust_server_certificate=True,
+        )
+        with patch("invoice_app.database.pyodbc.connect") as odbc:
+            connect(settings)
+        odbc.assert_called_once_with(settings.connection_string(), timeout=10, autocommit=False)

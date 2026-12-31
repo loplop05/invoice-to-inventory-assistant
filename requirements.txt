@@ -1,6 +1,8 @@
-streamlit
-pymupdf>=1.22.5
-openai>=1.0.0
-pydantic>=2.0
-python-dotenv>=1.0.0
-pyodbc>=5.0.0
+# Python 3.11, Windows x64. See docs/DEVELOPMENT.md.
+-c constraints.txt
+streamlit==1.52.2
+pymupdf==1.28.2
+openai==2.54.0
+pydantic==2.14.1
+python-dotenv==1.2.2
+pyodbc==5.1.0

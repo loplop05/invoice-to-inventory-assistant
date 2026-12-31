@@ -1,0 +1,59 @@
+"""Small fictional fixtures and guards against accidental external work."""
+
+import unittest
+from unittest.mock import patch
+
+from invoice_app.document_reader import InvoiceReading, PageReading
+from invoice_app.invoice_models import EvidenceField, InvoiceLineProposal, InvoiceProposal
+
+
+class OfflineTestCase(unittest.TestCase):
+    def setUp(self):
+        super().setUp()
+        for target in (
+            "pyodbc.connect",
+            "socket.socket.connect",
+            "socket.socket.connect_ex",
+            "invoice_app.document_reader.subprocess.run",
+            "invoice_app.document_reader.pymupdf.open",
+            "invoice_app.invoice_agent.OpenAI",
+        ):
+            self.enterContext(patch(target, side_effect=AssertionError(
+                f"Offline test attempted external work: {target}"
+            )))
+        # A developer's ignored .env must not affect tests or expose credentials.
+        self.enterContext(patch("invoice_app.invoice_agent.load_dotenv"))
+
+
+def field(value, *, confidence=1.0):
+    return EvidenceField(
+        value=value, confidence=confidence if value is not None else None,
+        evidence=value or "", page=1 if value is not None else None,
+    )
+
+
+def proposal():
+    return InvoiceProposal(
+        supplier_name=field("Example Supplies"), invoice_number=field("INV-42"),
+        invoice_date=field("2026-11-04"), subtotal=field("0.30"),
+        tax=field("0.02"), total=field("0.32"), issues=[],
+        items=[InvoiceLineProposal(
+            line_number=1, product_name=field("Blue Pen"),
+            supplier_sku=field("PEN-1"), barcode=field(None),
+            quantity=field("3"), unit_purchase_cost=field("0.10"),
+            match_type=None, matched_product_id=None,
+        )],
+    )
+
+
+SOURCE_TEXT = (
+    "Example Supplies\nInvoice number: INV-42\nInvoice date: 2026/11/04\n"
+    "PEN-1 Blue Pen 3 0.10 0.30\nSubtotal 0.30\nTax 0.02\nTotal 0.32"
+)
+
+
+def reading(text=SOURCE_TEXT, *, scanned=False):
+    return InvoiceReading(pages=[PageReading(
+        page_number=1, method="Tesseract OCR" if scanned else "PDF text extraction",
+        text=text,
+    )])

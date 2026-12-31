@@ -27,6 +27,13 @@ Use this as the single progress list. Finish one unchecked item at a time and up
 
 ## Remaining work
 
+### Refactor Phase 1 foundation (2027-01-01)
+
+- [x] Record current commit, interfaces, limitations, and historical extraction-only baseline in `REFACTOR_PROGRESS.md` without repeating the audit.
+- [x] Pin existing direct and transitive dependencies for Windows/Python 3.11; document Tesseract and ODBC prerequisites and ignore the local virtual environment.
+- [x] Add offline regression coverage using standard-library `unittest` and one CI workflow; preserve runtime behavior, SQL files, data, and evaluation artifacts.
+- [x] Record the authorized focused offline verification outcome and Phase 2 readiness in `REFACTOR_PROGRESS.md`: fresh pinned install, dependency/import checks, and all 37 tests passed once. Hosted CI and live OCR/API/SQL/UI remain unverified in Phase 1. Phase 2 can begin; it has not started.
+
 ### 1. Prepare the development environment
 
 - [x] Install or verify Python and the project dependencies on the development computer. Verified Python 3.11.9, Streamlit 1.68.0, and PyMuPDF 2.2; the global environment has an unrelated `rag`/`pypdf` version warning from `pip check`.

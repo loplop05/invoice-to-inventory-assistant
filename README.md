@@ -21,11 +21,11 @@ Inventory changes require the explicit **Approve and post invoice** action. Revi
 
 ## Run locally
 
-1. Install Python.
+1. Install Python 3.11 (Windows x64 is the verified Phase 1 setup).
 2. Open a terminal in this project folder.
 3. Create a virtual environment with: python -m venv .venv
-4. Activate it. In Windows PowerShell, run: .venv\\Scripts\\Activate.ps1
-5. Install Python packages with: pip install -r requirements.txt
+4. Activate it. In Windows PowerShell, run: .venv\Scripts\Activate.ps1
+5. Install pinned Python packages with: python -m pip install -r requirements.txt
 6. Install Tesseract OCR and its English language data. The Tesseract installation guide links to the Windows installers and explains how to add Tesseract to PATH.
 7. Close and reopen PowerShell, then check Tesseract with: tesseract --version
 8. Start the app with: streamlit run app.py
@@ -34,6 +34,10 @@ Inventory changes require the explicit **Approve and post invoice** action. Revi
 Tesseract is a separate computer program; installing the Python packages alone is not enough. Windows setup guidance is available at https://github.com/tesseract-ocr/tessdoc/blob/main/Installation.md.
 
 Uploaded files are local working data and are ignored by Git.
+
+See [the development guide](docs/DEVELOPMENT.md) for the dependency snapshot,
+ODBC/Tesseract prerequisites, and the offline `unittest` command. See
+[Phase 1 progress](docs/REFACTOR_PROGRESS.md) for exact verification and limitations.
 
 ## SQL Server
 
