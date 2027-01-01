@@ -12,6 +12,7 @@ from typing import Any
 from invoice_app.database import DatabaseSettings, connect
 from invoice_app.invoice_agent import ToolCallRecord
 from invoice_app.invoice_models import CatalogCheck, CatalogProduct, InvoiceProposal, ProductMatch
+from invoice_app.storage.sql_store import select_limited
 
 
 def normalize_product_name(value: str) -> str:
@@ -159,9 +160,8 @@ def check_duplicate(
         return {"is_duplicate": False, "existing_invoice": None}
 
     query = (
-        "SELECT TOP 1 InvoiceId, SupplierId, InvoiceNumber, Status, UploadedAt "
         "FROM dbo.Invoices "
-        "WHERE SupplierId = ? AND InvoiceNumber = ? AND Status = N'Processed'"
+        "WHERE SupplierId = ? AND InvoiceNumber = ? AND Status = 'Processed'"
     )
     parameters: list[Any] = [supplier_id, invoice_number.strip()]
     if exclude_invoice_id is not None:
@@ -171,7 +171,7 @@ def check_duplicate(
 
     with connect(settings) as connection:
         cursor = connection.cursor()
-        cursor.execute(query, parameters)
+        select_limited(cursor, "InvoiceId, SupplierId, InvoiceNumber, Status, UploadedAt", query, 1, *parameters)
         row = cursor.fetchone()
 
     if row is None:
@@ -183,7 +183,7 @@ def check_duplicate(
             "supplier_id": row[1],
             "invoice_number": row[2],
             "status": row[3],
-            "uploaded_at": row[4].isoformat() if row[4] else None,
+            "uploaded_at": (row[4].isoformat() if hasattr(row[4], "isoformat") else str(row[4])) if row[4] else None,
         },
     }
 

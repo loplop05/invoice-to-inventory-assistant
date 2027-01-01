@@ -9,7 +9,6 @@ from pathlib import Path
 import re
 from typing import Iterator
 
-import pyodbc
 from dotenv import load_dotenv
 
 from invoice_app.access import require_permission
@@ -120,7 +119,7 @@ class DatabaseSettings:
         return ";".join(parts)
 
 
-def connect(
+def connect_sqlserver(
     settings: DatabaseSettings | None = None,
     database: str | None = None,
     *,
@@ -129,6 +128,10 @@ def connect(
     """Open a connection using settings outside source code."""
 
     require_permission("read")
+    try:
+        import pyodbc
+    except ImportError:
+        raise DatabaseConfigurationError("Install requirements-sqlserver.txt to use SQL Server.") from None
     active_settings = settings or DatabaseSettings.from_environment()
     try:
         return pyodbc.connect(
@@ -136,6 +139,15 @@ def connect(
         )
     except pyodbc.Error:
         raise DatabaseConfigurationError("SQL connection failed. Check transport and credentials locally.") from None
+
+
+def connect(settings=None, database=None, *, autocommit=False):
+    """Open the selected inventory source; schema commands stay SQL-specific."""
+    require_permission("read")
+    if database is not None or autocommit:
+        return connect_sqlserver(settings, database, autocommit=autocommit)
+    from invoice_app.storage.base import get_store
+    return get_store(settings).connect()
 
 
 def _schema_batches(schema_text: str) -> Iterator[str]:
@@ -305,13 +317,14 @@ def main():
     if arguments.baseline_version is not None and arguments.action != "migrate":
         parser.error("--baseline-version is only valid with migrate")
     try:
+        import pyodbc
         if arguments.action == "initialize":
             apply_schema()
             print(f"Initialized schema version {SCHEMA_VERSION}.")
         elif arguments.action == "migrate":
             print(f"Schema version {migrate_schema(baseline_version=arguments.baseline_version)}.")
         else:
-            with closing(connect()) as connection, connection:
+            with closing(connect(DatabaseSettings.from_environment())) as connection, connection:
                 cursor = connection.cursor()
                 cursor.execute("SELECT OBJECT_ID(N'dbo.SchemaVersion', N'U')")
                 if cursor.fetchone()[0] is None:
@@ -320,6 +333,8 @@ def main():
                     cursor.execute("SELECT Version FROM dbo.SchemaVersion WHERE Id = 1")
                     row = cursor.fetchone()
                     print(f"Schema version {row[0] if row else 'MISSING'}.")
+    except ImportError:
+        parser.exit(1, "Install requirements-sqlserver.txt to use SQL Server.\n")
     except DatabaseConfigurationError as error:
         parser.exit(1, f"{error}\n")
     except pyodbc.Error:

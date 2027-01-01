@@ -94,7 +94,7 @@ class ReviewTests(OfflineTestCase):
                                                 ("Processed", 1, None), ("PendingReview", 2, None)):
             with self.subTest(status=saved_status, version=saved_version, has_run=run is not None):
                 draft = review_state(agent_run=run)
-                with patch.object(review, "load_draft", return_value=SimpleNamespace(status=saved_status, version=saved_version)), \
+                with patch("invoice_app.review_drafts.load_draft", return_value=SimpleNamespace(status=saved_status, version=saved_version)), \
                         patch.object(review, "resume_review", return_value=draft) as resume, \
                         patch.object(review, "read_and_extract") as extract:
                     self.assertIs(review.retry_failed_upload(draft), draft)
@@ -126,7 +126,7 @@ class ReviewTests(OfflineTestCase):
     def test_typed_search_retains_display_events_and_barcode_compatibility(self):
         draft = review_state()
         coded = replace(INK, barcode="other-code")
-        with patch.object(review, "search_catalog_products", return_value=[PEN, coded]):
+        with patch("invoice_app.inventory_views.search_catalog_products", return_value=[PEN, coded]):
             review.search_line_catalog(draft, 1, "Pen")
         self.assertEqual(review.compatible_products(draft.catalog_search_results[1], "invoice-code"), [PEN])
         self.assertEqual(draft.events[0]["details"]["results"][0]["Product ID"], 5)

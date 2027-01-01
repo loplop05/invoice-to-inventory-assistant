@@ -28,8 +28,11 @@ class OfflineTestCase(unittest.TestCase):
         self.enterContext(patch("invoice_app.invoice_agent.load_dotenv"))
         self.enterContext(patch("invoice_app.access.load_dotenv"))
         self.enterContext(patch("invoice_app.database.load_dotenv"))
+        self.enterContext(patch("invoice_app.storage.base.load_dotenv"))
         self.enterContext(patch("invoice_app.rag_client.load_dotenv"))
-        self.enterContext(patch.dict(os.environ, {"APP_DEPLOYMENT": "local", "APP_LOCAL_PERMISSIONS": "read,review,post", "APP_ENV": "development"}))
+        self.enterContext(patch.dict(os.environ, {"APP_DEPLOYMENT": "local", "APP_LOCAL_PERMISSIONS": "read,review,post", "APP_ENV": "development",
+                                                 "INVENTORY_SOURCE": "sqlserver", "SQL_SERVER": "offline.invalid",
+                                                 "SQL_DATABASE": "OfflineInventory", "SQL_AUTH": "windows"}))
         # Avoid importing Streamlit's runtime under the subprocess/network guards.
         self.enterContext(patch.dict(sys.modules, {"streamlit": SimpleNamespace(
             get_option=Mock(return_value="127.0.0.1"),

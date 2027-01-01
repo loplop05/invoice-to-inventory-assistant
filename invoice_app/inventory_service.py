@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from typing import Any
+from invoice_app.storage.sql_store import LocalCursor
 
 
 def generate_internal_sku(connection: Any) -> str:
@@ -16,7 +17,10 @@ def generate_internal_sku(connection: Any) -> str:
 
     cursor = connection.cursor()
     for _ in range(10):
-        cursor.execute("SELECT NEXT VALUE FOR dbo.InternalSkuSequence")
+        if isinstance(cursor, LocalCursor):
+            cursor.execute("UPDATE dbo.InternalSkuSequence SET NextValue=NextValue+1 WHERE Id=1 RETURNING NextValue-1")
+        else:
+            cursor.execute("SELECT NEXT VALUE FOR dbo.InternalSkuSequence")
         next_number = int(cursor.fetchone()[0])
         if next_number > 999999:
             raise RuntimeError("No internal NEW-###### SKU numbers remain.")

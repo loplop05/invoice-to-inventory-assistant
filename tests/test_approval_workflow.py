@@ -24,11 +24,11 @@ class ApprovalWorkflowTests(OfflineTestCase):
                                      original_name="fictional.pdf", status="PendingReview")
         self.prepare = self.enterContext(patch.object(workflow, "_prepare", return_value=self.saved))
         self.load = self.enterContext(patch.object(workflow, "load_draft", return_value=self.saved))
-        self.post = self.enterContext(patch.object(workflow, "post_invoice", return_value=PostingResult(
+        self.post = self.enterContext(patch("invoice_app.invoice_posting.post_invoice", return_value=PostingResult(
             invoice_id=10, status="Processed", duplicate_of_invoice_id=None,
             line_count=1, created_internal_skus=(),
         )))
-        self.quarantine = self.enterContext(patch.object(workflow, "quarantine_invoice"))
+        self.quarantine = self.enterContext(patch("invoice_app.invoice_quarantine.quarantine_invoice"))
         self.history = self.enterContext(patch.object(workflow, "restored_result", return_value=workflow.WorkflowResult(
             status="Processed", invoice_id=10, stored_file_path="offline/processed.pdf",
             message="Processed", issues=(),

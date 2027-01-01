@@ -4,6 +4,12 @@
 data/inbox/
 data/quarantine/
 data/processed/
+data/*.sqlite*
+data/*.db*
+data/*.json
+data/*.xlsx
+*.lock
+.inventory-*
 __pycache__/
 *.py[cod]
 tmp/

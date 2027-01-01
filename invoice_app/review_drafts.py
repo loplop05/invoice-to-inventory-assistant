@@ -1,4 +1,4 @@
-"""Versioned SQL review snapshots and retryable terminal file/history reconciliation."""
+"""Versioned review snapshots and retryable terminal file/history reconciliation."""
 
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -14,6 +14,7 @@ from invoice_app.document_reader import DocumentReadError, InvoiceReading, PageR
 from invoice_app.invoice_agent import AgentRun
 from invoice_app.invoice_models import InvoiceApproval, InvoiceProposal, validate_invoice_approval
 from invoice_app.resource_limits import MAX_INVOICE_TEXT, MAX_PAGES, MAX_SNAPSHOT_BYTES
+from invoice_app.storage.sql_store import LocalCursor, cursor_identity, lock_hint, select_limited
 
 
 DATA_DIR = Path(__file__).resolve().parent.parent / "data"
@@ -107,7 +108,7 @@ def draft_connection(settings=None):
                 pass  # Keep the safe public error even if the connection was lost.
         if isinstance(error, DraftError):
             raise
-        raise DraftError("Draft storage is unavailable. Check configuration and migration 004; retry without extracting again.") from None
+        raise DraftError("Draft storage is unavailable. Check source selection, initialization, file locks or SQL migration 004; retry without extracting again.") from None
     finally:
         if connection is not None:
             connection.close()
@@ -122,27 +123,34 @@ def _from_row(row):
     return ReviewDraft(*values)
 
 
-def _read(cursor, draft_id, *, lock=False):
+def _read(cursor, draft_id, *, lock=False, settings=None):
     draft_id = str(UUID(str(draft_id)))
-    hint = " WITH (UPDLOCK, HOLDLOCK)" if lock else ""
+    hint = lock_hint(cursor) if lock else ""
     cursor.execute(f"SELECT {_COLUMNS} FROM dbo.ReviewDrafts{hint} WHERE DraftId = ?", draft_id)
-    return _from_row(cursor.fetchone())
+    draft = _from_row(cursor.fetchone())
+    identity = draft.snapshot.get("source_identity")
+    if identity != cursor_identity(cursor, settings):
+        # Legacy SQL drafts predate source binding. They can only be resumed in
+        # the retained SQL backend and become bound on their next saved revision.
+        if identity is not None or isinstance(cursor, LocalCursor):
+            raise DraftError("This draft belongs to a different inventory source/version. Restore its original source.")
+    return draft
 
 
 def load_draft(draft_id, settings=None):
     require_permission("read")
     with draft_connection(settings) as connection:
-        return _read(connection.cursor(), draft_id)
+        return _read(connection.cursor(), draft_id, settings=settings)
 
 
 def list_drafts(settings=None, *, recovery=False):
     require_permission("read")
-    where = "Status IN (N'Uploaded', N'PendingReview')"
+    where = "Status IN ('Uploaded', 'PendingReview')"
     if recovery:
-        where = "Status IN (N'Processed', N'Duplicate', N'Quarantined') AND (FileReady = 0 OR AgentRunId IS NULL)"
+        where = "Status IN ('Processed', 'Duplicate', 'Quarantined') AND (FileReady = 0 OR AgentRunId IS NULL)"
     with draft_connection(settings) as connection:
         cursor = connection.cursor()
-        cursor.execute(f"SELECT TOP (100) {_COLUMNS} FROM dbo.ReviewDrafts WHERE {where} ORDER BY UpdatedAt DESC")
+        select_limited(cursor, _COLUMNS, f"FROM dbo.ReviewDrafts WHERE {where} ORDER BY UpdatedAt DESC", 100)
         return [_from_row(row) for row in cursor.fetchall()]
 
 
@@ -190,11 +198,14 @@ def create_draft(path, original_name, *, reading=None, agent_run=None, settings=
     with draft_connection(settings) as connection:
         cursor = connection.cursor()
         # A retry after a lost SQL acknowledgement must reuse the source's draft.
-        cursor.execute(f"SELECT {_COLUMNS} FROM dbo.ReviewDrafts WITH (UPDLOCK, HOLDLOCK) WHERE SourcePath = ?", str(source))
+        snapshot = json.loads(encoded)
+        snapshot["source_identity"] = cursor_identity(cursor, settings)
+        encoded = _snapshot_json(snapshot)
+        cursor.execute(f"SELECT {_COLUMNS} FROM dbo.ReviewDrafts{lock_hint(cursor)} WHERE SourcePath = ?", str(source))
         existing = cursor.fetchone()
         if existing:
             draft = _from_row(existing)
-            if draft.source_hash != digest:
+            if draft.source_hash != digest or draft.snapshot.get("source_identity", cursor_identity(cursor, settings)) != cursor_identity(cursor, settings):
                 raise DraftError("The saved source has changed; it cannot be reused.")
             return draft
         cursor.execute("INSERT INTO dbo.ReviewDrafts "
@@ -209,10 +220,11 @@ def save_draft(draft_id, version, *, reading, agent_run, selected_products=None,
     actor = require_permission("review")
     with draft_connection(settings) as connection:
         cursor = connection.cursor()
-        draft = lock_pending(cursor, draft_id, version)
+        draft = lock_pending(cursor, draft_id, version, settings=settings)
         encoded = encode_snapshot(reading, agent_run, selected_products, new_product_lines,
                                   model=model_name or draft.snapshot.get("model"))
         snapshot = json.loads(encoded)
+        snapshot["source_identity"] = cursor_identity(cursor, settings)
         snapshot["ocr_attempted_pages"] = draft.snapshot.get("ocr_attempted_pages", [])
         encoded = _snapshot_json(snapshot)
         cursor.execute("UPDATE dbo.ReviewDrafts SET SnapshotJson = ?, Actor = ?, Status = ?, "
@@ -229,7 +241,7 @@ def reserve_ocr_retry(draft_id, version, page_number, settings=None):
         raise DraftError("The OCR retry page is invalid.")
     with draft_connection(settings) as connection:
         cursor = connection.cursor()
-        draft = lock_pending(cursor, draft_id, version)
+        draft = lock_pending(cursor, draft_id, version, settings=settings)
         snapshot = dict(draft.snapshot)
         attempted = set(snapshot.get("ocr_attempted_pages", []))
         if page_number in attempted:
@@ -242,11 +254,13 @@ def reserve_ocr_retry(draft_id, version, page_number, settings=None):
     return version + 1
 
 
-def lock_pending(cursor, draft_id, version=None, *, path=None, proposal=None, approval=None):
+def lock_pending(cursor, draft_id, version=None, *, path=None, proposal=None, approval=None, settings=None):
     """Hold this row until the inventory/quarantine transaction commits or rolls back."""
-    draft = _read(cursor, draft_id, lock=True)
+    draft = _read(cursor, draft_id, lock=True, settings=settings)
     if draft.status in TERMINAL or (version is not None and draft.version != version):
         raise DraftError("The draft changed or already completed. Reload it before acting.")
+    if (proposal is not None or approval is not None) and not draft.snapshot.get("source_identity"):
+        raise DraftError("Save and reload this legacy review to bind its inventory source before a terminal action.")
     source = source_file(draft.source_path)
     if (path is not None and source != Path(path).resolve()) or file_hash(source) != draft.source_hash:
         raise DraftError("The source file no longer matches this draft.")
@@ -278,7 +292,7 @@ def finish_draft(cursor, draft, invoice_id, status, target, *, issues=(), line_c
 def reconcile_file(draft):
     """SQL has committed. A rename is separately retryable, never a stock action."""
     if draft.status not in TERMINAL or draft.target_path is None:
-        raise DraftError("Only a SQL terminal outcome can move a staged file.")
+        raise DraftError("Only a saved terminal outcome can move a staged file.")
     source = Path(draft.source_path).resolve()
     target = Path(draft.target_path).resolve()
     if source.parent != (DATA_DIR / "inbox").resolve() or str(target) != terminal_path(draft, draft.status):
@@ -307,7 +321,7 @@ def reconcile_draft(draft_id, settings=None):
         try:
             with draft_connection(settings) as connection:
                 cursor = connection.cursor()
-                draft = _read(cursor, draft_id, lock=True)
+                draft = _read(cursor, draft_id, lock=True, settings=settings)
                 if draft.status not in TERMINAL:
                     return ()
                 if phase == "file":
@@ -323,5 +337,5 @@ def reconcile_draft(draft_id, settings=None):
                 connection.commit()
         except Exception as error:
             detail = f" {error}" if isinstance(error, DraftError) else ""
-            warnings.append(f"SQL outcome is saved; {phase} reconciliation is pending.{detail} Retry recovery; do not re-extract or repost.")
+            warnings.append(f"Inventory outcome is saved; {phase} reconciliation is pending.{detail} Retry recovery; do not re-extract or repost.")
     return tuple(warnings)

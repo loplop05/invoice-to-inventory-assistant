@@ -1,5 +1,19 @@
 # Reproducible development and offline checks
 
+V2 storage setup is documented in [README](../README.md#local-inventory-sources).
+The default requirements now include `filelock`; `pyodbc` is optional through
+`requirements-sqlserver.txt`, and Excel uses `requirements-excel.txt` (openpyxl,
+defusedxml and constrained et-xmlfile). Nothing was installed or connected in V2
+Phase 2. The dependency observations below describe the historical V1 setup.
+Before any separately authorized regression run, install both optional requirement
+files so the existing SQL mocks and new Excel contracts can import their packages.
+The CI configuration now does this too; it has not been run in this phase.
+New local-source contracts in `tests/test_posting.py` use disposable SQLite/JSON/
+Excel files and fictional proposals, with source/OCR/API access replaced. They
+cover posting, duplicates, rollback, price preservation, recovery, quarantine,
+source binding and file conflicts; they are authored and **unrun**. They do not
+establish OCR correctness, SQL Server locking or native browser acceptance.
+
 The Phase 1 supported setup is **Windows x64, CPython 3.11**. The local check uses
 3.11.8; CI requests that same patch release. Other platforms and Python versions
 have not been verified. Keep this app as one Python/Streamlit application.
@@ -51,8 +65,8 @@ does not make live OCR or SQL posting ready.
 
 ## Run the focused offline suite
 
-Only run checks when authorized by Ammar, as required by `AGENTS.md`. Phase 1
-explicitly authorizes this suite:
+Only run checks when authorized by Ammar in the current chat, as required by
+`AGENTS.md`. Historical V1 authorization does not authorize another run:
 
 ```powershell
 .\.venv\Scripts\python.exe -m unittest discover -s tests -t . -v

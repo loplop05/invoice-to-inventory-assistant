@@ -19,6 +19,7 @@ from invoice_app.invoice_models import (
 from invoice_app.source_validation import validate_source_file
 from invoice_app.access import require_permission
 from invoice_app.review_drafts import lock_pending, finish_draft, terminal_path
+from invoice_app.storage.sql_store import LocalCursor, insert_returning, lock_hint, select_limited
 
 
 class InvoicePostingError(RuntimeError):
@@ -54,7 +55,7 @@ def post_invoice(
     if approval_issues:
         raise InvoicePostingError("; ".join(approval_issues))
     if draft_id is None:
-        raise InvoicePostingError("Save and load a durable SQL review draft before posting.")
+        raise InvoicePostingError("Save and load a durable review draft before posting.")
     # Snapshot reviewer choices before reading the source or opening SQL.
     selected_products = dict(approval.selected_products)
     create_new_lines = set(approval.create_new_line_numbers)
@@ -73,7 +74,7 @@ def post_invoice(
     try:
         cursor = connection.cursor()
         draft = lock_pending(cursor, draft_id, draft_version, path=stored_file_path,
-                             proposal=proposal, approval=approval)
+                             proposal=proposal, approval=approval, settings=settings)
         original_file_name = draft.original_name
         stored_file_path = terminal_path(draft, "Processed")
         supplier_id = _get_or_create_supplier(cursor, supplier_name)
@@ -140,9 +141,10 @@ def post_invoice(
                         (product_id, created_sku, item.product_name.value)
                     )
 
+            stock_delta = "decimal_add(QuantityOnHand, ?)" if isinstance(cursor, LocalCursor) else "QuantityOnHand + ?"
             cursor.execute(
                 "UPDATE dbo.Products "
-                "SET QuantityOnHand = QuantityOnHand + ?, PurchaseCost = ? "
+                f"SET QuantityOnHand = {stock_delta}, PurchaseCost = ? "
                 "WHERE ProductId = ? AND IsActive = 1",
                 quantity,
                 unit_cost,
@@ -157,7 +159,7 @@ def post_invoice(
                 "INSERT INTO dbo.InvoiceLines "
                 "(InvoiceId, LineNumber, ProductId, RawProductName, "
                 "SupplierItemCode, Barcode, Quantity, UnitPurchaseCost, Status) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, N'Posted')",
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'Posted')",
                 invoice_id,
                 item.line_number,
                 product_id,
@@ -179,7 +181,7 @@ def post_invoice(
                 )
 
         cursor.execute(
-            "UPDATE dbo.Invoices SET Status = N'Processed' WHERE InvoiceId = ?",
+            "UPDATE dbo.Invoices SET Status = 'Processed' WHERE InvoiceId = ?",
             invoice_id,
         )
         if cursor.rowcount != 1:
@@ -203,7 +205,7 @@ def post_invoice(
         if isinstance(error, InvoicePostingError):
             raise
         raise InvoicePostingError(
-            "Posting did not return a confirmed result. Reload the SQL draft before retrying; the file remains staged."
+            "Posting did not return a confirmed result. Reload the saved draft before retrying; the file remains staged."
         ) from error
     finally:
         connection.close()
@@ -211,7 +213,7 @@ def post_invoice(
 
 def _get_or_create_supplier(cursor: Any, supplier_name: str) -> int:
     cursor.execute(
-        "SELECT SupplierId FROM dbo.Suppliers WITH (UPDLOCK, HOLDLOCK) "
+        f"SELECT SupplierId FROM dbo.Suppliers{lock_hint(cursor)} "
         "WHERE LOWER(LTRIM(RTRIM(SupplierName))) = LOWER(LTRIM(RTRIM(?)))",
         supplier_name,
     )
@@ -219,19 +221,15 @@ def _get_or_create_supplier(cursor: Any, supplier_name: str) -> int:
     if row is not None:
         return int(row[0])
 
-    cursor.execute(
-        "INSERT INTO dbo.Suppliers (SupplierName) OUTPUT INSERTED.SupplierId VALUES (?)",
-        supplier_name,
-    )
-    return int(cursor.fetchone()[0])
+    return insert_returning(cursor, "Suppliers", "SupplierName", "?", "SupplierId", supplier_name)
 
 
 def _find_duplicate(cursor: Any, supplier_id: int, invoice_number: str) -> tuple[int, str] | None:
-    cursor.execute(
-        "SELECT TOP 1 InvoiceId, Status "
-        "FROM dbo.Invoices WITH (UPDLOCK, HOLDLOCK) "
-        "WHERE SupplierId = ? AND InvoiceNumber = ? AND Status = N'Processed' "
+    select_limited(cursor, "InvoiceId, Status",
+        f"FROM dbo.Invoices{lock_hint(cursor)} "
+        "WHERE SupplierId = ? AND InvoiceNumber = ? AND Status = 'Processed' "
         "ORDER BY InvoiceId",
+        1,
         supplier_id,
         invoice_number,
     )
@@ -250,12 +248,10 @@ def _record_duplicate(
     stored_file_path: str,
     duplicate_of_invoice_id: int,
 ) -> int:
-    cursor.execute(
-        "INSERT INTO dbo.Invoices "
-        "(SupplierId, SupplierNameText, InvoiceNumber, InvoiceDate, "
-        "OriginalFileName, StoredFilePath, Status, DuplicateOfInvoiceId) "
-        "OUTPUT INSERTED.InvoiceId "
-        "VALUES (?, ?, ?, ?, ?, ?, N'Duplicate', ?)",
+    return insert_returning(cursor, "Invoices",
+        "SupplierId, SupplierNameText, InvoiceNumber, InvoiceDate, "
+        "OriginalFileName, StoredFilePath, Status, DuplicateOfInvoiceId",
+        "?, ?, ?, ?, ?, ?, 'Duplicate', ?", "InvoiceId",
         supplier_id,
         supplier_name,
         invoice_number,
@@ -264,7 +260,6 @@ def _record_duplicate(
         stored_file_path,
         duplicate_of_invoice_id,
     )
-    return int(cursor.fetchone()[0])
 
 
 def _insert_processing_invoice(
@@ -277,12 +272,9 @@ def _insert_processing_invoice(
     original_file_name: str,
     stored_file_path: str,
 ) -> int:
-    cursor.execute(
-        "INSERT INTO dbo.Invoices "
-        "(SupplierId, SupplierNameText, InvoiceNumber, InvoiceDate, "
-        "OriginalFileName, StoredFilePath, Status) "
-        "OUTPUT INSERTED.InvoiceId "
-        "VALUES (?, ?, ?, ?, ?, ?, N'Processing')",
+    return insert_returning(cursor, "Invoices",
+        "SupplierId, SupplierNameText, InvoiceNumber, InvoiceDate, OriginalFileName, StoredFilePath, Status",
+        "?, ?, ?, ?, ?, ?, 'Processing'", "InvoiceId",
         supplier_id,
         supplier_name,
         invoice_number,
@@ -290,7 +282,6 @@ def _insert_processing_invoice(
         original_file_name,
         stored_file_path,
     )
-    return int(cursor.fetchone()[0])
 
 
 def _resolve_product(
@@ -329,16 +320,13 @@ def _resolve_product(
         raise InvoicePostingError(f"Line {item.line_number} {reason}")
 
     internal_sku = generate_internal_sku(connection)
-    cursor.execute(
-        "INSERT INTO dbo.Products "
-        "(InternalSKU, ProductName, Barcode, QuantityOnHand, PurchaseCost, IsActive) "
-        "OUTPUT INSERTED.ProductId "
-        "VALUES (?, ?, ?, 0, NULL, 1)",
+    product_id = insert_returning(cursor, "Products",
+        "InternalSKU, ProductName, Barcode, QuantityOnHand, PurchaseCost, IsActive",
+        "?, ?, ?, 0, NULL, 1", "ProductId",
         internal_sku,
         product_name,
         barcode,
     )
-    product_id = int(cursor.fetchone()[0])
     return product_id, internal_sku
 
 
@@ -359,7 +347,7 @@ def _use_existing_product(
 
 def _find_active_product(cursor: Any, product_id: int) -> tuple[Any, ...] | None:
     cursor.execute(
-        "SELECT ProductId, Barcode FROM dbo.Products WITH (UPDLOCK, HOLDLOCK) "
+        f"SELECT ProductId, Barcode FROM dbo.Products{lock_hint(cursor)} "
         "WHERE ProductId = ? AND IsActive = 1",
         product_id,
     )
@@ -398,8 +386,8 @@ def _set_barcode_if_empty(
 def _find_by_supplier_sku(cursor: Any, supplier_id: int, supplier_sku: str) -> list[tuple[Any, ...]]:
     cursor.execute(
         "SELECT p.ProductId, p.InternalSKU "
-        "FROM dbo.SupplierProductCodes AS spc WITH (UPDLOCK, HOLDLOCK) "
-        "JOIN dbo.Products AS p WITH (UPDLOCK, HOLDLOCK) "
+        f"FROM dbo.SupplierProductCodes AS spc{lock_hint(cursor)} "
+        f"JOIN dbo.Products AS p{lock_hint(cursor)} "
         "ON p.ProductId = spc.ProductId "
         "WHERE spc.SupplierId = ? AND spc.SupplierSKU = ?",
         supplier_id,
@@ -410,7 +398,7 @@ def _find_by_supplier_sku(cursor: Any, supplier_id: int, supplier_sku: str) -> l
 
 def _find_by_barcode(cursor: Any, barcode: str) -> list[tuple[Any, ...]]:
     cursor.execute(
-        "SELECT ProductId, InternalSKU FROM dbo.Products WITH (UPDLOCK, HOLDLOCK) "
+        f"SELECT ProductId, InternalSKU FROM dbo.Products{lock_hint(cursor)} "
         "WHERE Barcode = ?",
         barcode,
     )
@@ -420,7 +408,7 @@ def _find_by_barcode(cursor: Any, barcode: str) -> list[tuple[Any, ...]]:
 def _load_name_matches(cursor: Any, product_names: list[str]) -> dict[str, list]:
     cursor.execute(
         "SELECT ProductId, InternalSKU, ProductName "
-        "FROM dbo.Products WITH (UPDLOCK, HOLDLOCK) WHERE IsActive = 1"
+        f"FROM dbo.Products{lock_hint(cursor)} WHERE IsActive = 1"
     )
     return group_exact_names(cursor, product_names)
 

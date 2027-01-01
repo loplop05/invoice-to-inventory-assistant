@@ -7,6 +7,7 @@ import os
 from typing import Any
 
 from invoice_app.invoice_agent import AgentRun
+from invoice_app.storage.sql_store import insert_returning
 
 
 class AgentRunHistoryError(RuntimeError):
@@ -47,12 +48,9 @@ def record_agent_run(
     # A draft reconciler supplies a cursor and saves its AgentRunId in this same
     # transaction. A lost acknowledgement cannot produce another history record.
     try:
-        cursor.execute(
-            "INSERT INTO dbo.AgentRuns "
-            "(InvoiceId, ModelName, ResponseId, ProposalJson, ToolCallsJson, "
-            "ValidationIssuesJson, FinalStatus, ErrorText) "
-            "OUTPUT INSERTED.AgentRunId "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        run_id = insert_returning(cursor, "AgentRuns",
+            "InvoiceId, ModelName, ResponseId, ProposalJson, ToolCallsJson, ValidationIssuesJson, FinalStatus, ErrorText",
+            "?, ?, ?, ?, ?, ?, ?, ?", "AgentRunId",
             invoice_id,
             model_name if model_name is not None else os.getenv("OPENAI_MODEL", "").strip() or None,
             response_id,
@@ -62,7 +60,6 @@ def record_agent_run(
             final_status,
             (error_text or "")[:2000] or None,
         )
-        run_id = int(cursor.fetchone()[0])
         return run_id
     except Exception as error:
         raise AgentRunHistoryError("Agent run history could not be saved.") from error

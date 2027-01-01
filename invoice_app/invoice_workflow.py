@@ -7,11 +7,12 @@ from invoice_app.access import require_permission
 from invoice_app.database import DatabaseSettings
 from invoice_app.invoice_agent import AgentRun
 from invoice_app.invoice_models import InvoiceApproval, validate_invoice_approval
-from invoice_app.invoice_posting import InvoicePostingError, post_invoice
-from invoice_app.invoice_quarantine import InvoiceQuarantineError, quarantine_invoice
+from invoice_app.invoice_posting import InvoicePostingError
+from invoice_app.invoice_quarantine import InvoiceQuarantineError
 from invoice_app.review_drafts import (
-    DraftError, TERMINAL, create_draft, save_draft, load_draft, reconcile_draft,
+    DraftError, TERMINAL, create_draft, save_draft, load_draft,
 )
+from invoice_app.storage.base import get_store
 
 
 class InvoiceWorkflowError(RuntimeError):
@@ -32,7 +33,7 @@ class WorkflowResult:
 
 
 def restored_result(draft, settings=None):
-    warnings = reconcile_draft(draft.draft_id, settings)
+    warnings = get_store(settings).reconcile(draft.draft_id)
     saved = draft.snapshot.get("terminal_result", {})
     messages = {
         "Processed": "Invoice posted successfully.",
@@ -77,12 +78,12 @@ def process_extracted_invoice(
             return restored_result(draft, settings)
         version = draft.version if draft_version is None else draft_version
         if agent_run.validation_issues:
-            quarantine_invoice(draft.source_path, original_file_name=draft.original_name,
+            get_store(settings).quarantine(draft.source_path, original_file_name=draft.original_name,
                                issues=agent_run.validation_issues, proposal=agent_run.proposal,
-                               settings=settings, draft_id=draft.draft_id, draft_version=version)
+                               draft_id=draft.draft_id, draft_version=version)
         else:
-            post_invoice(agent_run.proposal, original_file_name=draft.original_name,
-                         stored_file_path=draft.source_path, settings=settings, approval=approval,
+            get_store(settings).post(agent_run.proposal, original_file_name=draft.original_name,
+                         stored_file_path=draft.source_path, approval=approval,
                          draft_id=draft.draft_id, draft_version=version)
         return restored_result(load_draft(draft.draft_id, settings), settings)
     except (InvoicePostingError, InvoiceQuarantineError, DraftError) as error:
@@ -106,8 +107,8 @@ def _quarantine_action(source_path, original_name, run, issue, settings, draft_i
     try:
         draft = _prepare(source_path, original_name, run, None, settings, draft_id)
         if draft.status not in TERMINAL:
-            quarantine_invoice(draft.source_path, original_file_name=draft.original_name,
-                               issues=(issue,), proposal=run.proposal if run else None, settings=settings,
+            get_store(settings).quarantine(draft.source_path, original_file_name=draft.original_name,
+                               issues=(issue,), proposal=run.proposal if run else None,
                                draft_id=draft.draft_id, draft_version=draft.version if version is None else version)
         return restored_result(load_draft(draft.draft_id, settings), settings)
     except (InvoiceQuarantineError, DraftError) as error:

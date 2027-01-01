@@ -7,6 +7,8 @@ import re
 import streamlit as st
 
 from invoice_app.access import AccessDenied, require_permission
+from invoice_app.database import DatabaseConfigurationError
+from invoice_app.storage.base import StorageError, get_store
 from invoice_app.document_reader import InvoiceReading
 from invoice_app.invoice_agent import AgentRun
 from invoice_app.invoice_models import EvidenceField, InvoiceLineProposal, InvoiceProposal, CatalogProduct, ProductMatch
@@ -16,13 +18,13 @@ from invoice_app.invoice_review import (
     save_review, resume_review, catalog_checks, resolve_line,
     draft_posting_ready, approve_invoice, quarantine_draft,
     request_new_product, clear_line_choice, search_line_catalog, compatible_products,
-    line_match, catalog_needs_retry, review_counts, upload_action,
+    line_match, catalog_needs_retry, review_counts, upload_action, review_source,
 )
 from invoice_app.review_drafts import (
     DraftError, create_draft, list_drafts, reconcile_draft, unregistered_inbox_files,
 )
 from invoice_app.resource_limits import MAX_FILE_BYTES
-from invoice_app.inventory_views import InventoryViewError, load_inventory, load_invoice_details, load_invoice_history
+from invoice_app.inventory_views import InventoryViewError, load_invoice_details
 
 
 st.set_page_config(
@@ -33,12 +35,16 @@ st.set_page_config(
 
 try:
     require_permission("read")
-except AccessDenied as error:
+    active_store = get_store()
+except (AccessDenied, StorageError, DatabaseConfigurationError) as error:
     st.error(str(error))
     st.stop()
 
 
 def _open_review(draft_id: str) -> None:
+    current = st.session_state.get("invoice_draft")
+    if current is not None and current.workflow_result is None:
+        review_source(current)
     st.session_state["invoice_draft"] = resume_review(draft_id)
 
 
@@ -64,7 +70,7 @@ def _render_saved_reviews() -> None:
                     warnings = reconcile_draft(saved.draft_id)
                     for warning in warnings:
                         st.warning(f"{saved.original_name}: {warning}")
-                st.success("Recovery pass finished. SQL inventory actions were not repeated.")
+                st.success("Recovery pass finished. Inventory posting actions were not repeated.")
             if st.button("Find unregistered inbox uploads"):
                 st.session_state["orphan_uploads"] = [str(path) for path in unregistered_inbox_files()]
             orphans = st.session_state.get("orphan_uploads", [])
@@ -380,6 +386,12 @@ def _render_posting_result(draft: ReviewState) -> None:
 def _render_workbench(draft: ReviewState | None) -> None:
     st.title(":material/receipt_long: Invoice Agent Workbench")
     st.caption("Review extracted evidence and catalog decisions before inventory changes are approved.")
+    if draft is not None:
+        try:
+            review_source(draft)
+        except DraftError as error:
+            st.error(str(error))
+            return
     _render_saved_reviews()
 
     with st.container(border=True):
@@ -433,11 +445,11 @@ def _render_workbench(draft: ReviewState | None) -> None:
                     if draft.agent_run:
                         catalog_checks(draft, draft.agent_run.proposal)
                 st.rerun()
-            st.caption("Reloading uses the last SQL snapshot and discards unsaved changes in this view.")
+            st.caption("Reloading uses the last saved snapshot and discards unsaved changes in this view.")
             if st.button("Reload last saved review"):
                 _open_review(draft.draft_id)
                 st.rerun()
-        if draft.workflow_error and st.button("Reload saved SQL outcome"):
+        if draft.workflow_error and st.button("Reload saved inventory outcome"):
             _open_review(draft.draft_id)
             st.rerun()
         _render_posting_result(draft)
@@ -558,7 +570,7 @@ with st.sidebar:
         "3. Resolve unmatched lines\n"
         "4. Approve before inventory is updated"
     )
-    st.caption("Reviews and mapping choices are saved in SQL Server. Use Saved reviews after a restart.")
+    st.caption(f"Inventory source: {active_store.identity.split(':', 1)[0]}. Reviews and choices are saved with this source.")
 
 workbench_tab, inventory_tab, history_tab = st.tabs(
     ["Workbench", "Inventory", "Invoice history"]
@@ -571,7 +583,7 @@ with inventory_tab:
     st.subheader("Inventory")
     st.caption("Showing up to 200 active products. Amounts are in JOD.")
     try:
-        products = load_inventory()
+        products = active_store.inventory()
         if products:
             st.dataframe(
                 products, hide_index=True, width="stretch", key="inventory_table",
@@ -585,7 +597,7 @@ with history_tab:
     st.subheader("Invoice history")
     st.caption("Showing up to 200 recent invoices. Select a row for recorded lines and issues.")
     try:
-        invoices = load_invoice_history()
+        invoices = active_store.history()
         if invoices:
             selected = st.dataframe(
                 invoices, hide_index=True, width="stretch",

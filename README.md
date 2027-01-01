@@ -1,12 +1,21 @@
 # Invoice-to-Inventory Assistant
 
-A beginner-friendly MVP project using Python, Streamlit, and SQL Server.
+A beginner-friendly Python/Streamlit MVP with selectable local or SQL Server inventory storage.
+
+V2 Phase 2 stages SQLite, JSON and Excel adapters alongside SQL Server. It is
+**BLOCKED** pending a consistent letter-case rule for invoice numbers/item
+identifiers: existing SQL queries inherit the database collation, while local
+keys currently use case-sensitive equality. New local adapters are not approved
+for operational use until this decision is resolved. No V2 runtime, storage or
+posting check has been run; the setup instructions below describe the staged code.
+`REFACTOR_V2.md` is the current tracker. Historical SQL acceptance below describes
+the V1 implementation, not acceptance of these changes.
 
 ## Current implementation
 
-The Streamlit app accepts English PDFs and invoice photos, saves each upload under `data/inbox`, reads selectable PDF text, and uses Tesseract OCR for scanned pages. The OpenAI Responses API extracts invoice fields with source evidence. The Invoice Agent Workbench shows invoice details and source text beside the line review, performs read-only SQL catalog and duplicate lookups, and lets the reviewer resolve uncertain matches.
+The Streamlit app accepts English PDFs and invoice photos, saves each upload under `data/inbox`, reads selectable PDF text, and uses Tesseract OCR for scanned pages. The OpenAI Responses API extracts invoice fields with source evidence. The Invoice Agent Workbench shows invoice details and source text beside the line review, performs read-only catalog and duplicate lookups in the selected source, and lets the reviewer resolve uncertain matches.
 
-Inventory changes require the explicit **Approve and post invoice** action. Reviewers can select an existing catalog item or explicitly request a new product for an unmatched line. Python revalidates the complete invoice and posts it atomically; duplicates are skipped and recorded, and invalid or unreadable invoices can be quarantined without stock changes. SQL-backed review drafts restore evidence and product choices without another extraction; transient activity and active clients remain session-only. Fresh setup and migration 004 were verified against an isolated local SQL database on 2027-01-01. The `sample_invoices` folder contains ten fictional JOD invoices.
+Inventory changes require the explicit **Approve and post invoice** action. Reviewers can select an existing catalog item or explicitly request a new product for an unmatched line. Python revalidates the complete invoice and posts it atomically; duplicates are skipped and recorded, and invalid or unreadable invoices can be quarantined without stock changes. Source-backed review drafts restore evidence and product choices without another extraction; transient activity and active clients remain session-only. V1 SQL setup and migration 004 were verified against an isolated local SQL database on 2027-01-01. The `sample_invoices` folder contains ten fictional JOD invoices.
 
 **Final integration: NO-GO.** Real SQL posting, concurrent duplicate protection,
 rollback, quarantine, saved-review recovery and file/history recovery passed using
@@ -31,8 +40,8 @@ machine-specific startup command in [release acceptance](docs/RELEASE_ACCEPTANCE
 
 ## Run locally on Windows
 
-Install Windows x64 CPython 3.11, SQL Server (Express is sufficient), Microsoft
-ODBC Driver 18 for SQL Server, and Tesseract 5.x with English `eng` data on PATH.
+Install Windows x64 CPython 3.11 and Tesseract 5.x with English `eng` data on PATH.
+SQL Server and Microsoft ODBC Driver 18 are needed only for the SQL Server source.
 Python packages do not install SQL Server, the ODBC driver, or Tesseract. Current
 machine connectivity and OCR availability are **NOT VERIFIED**. Historical
 prerequisite observations are in [development](docs/DEVELOPMENT.md).
@@ -45,17 +54,27 @@ py -3.11 -m venv .venv
 .\.venv\Scripts\python.exe -m pip check
 tesseract --version
 tesseract --list-langs
-.\.venv\Scripts\python.exe -c "import pyodbc; print(pyodbc.drivers())"
 ```
 
 On a new checkout, copy `.env.example` to `.env`. Keep an existing `.env` intact.
 Set `OPENAI_API_KEY` outside source and retain the selected `OPENAI_MODEL=gpt-4o-mini`.
-Set `SQL_SERVER`, `SQL_DATABASE`, `SQL_DRIVER`, and `SQL_AUTH` for this computer;
-SQL authentication also requires `SQL_USER` and `SQL_PASSWORD`. Windows
-authentication uses the Windows account running Python. Keep SQL encrypted with
-certificate verification; an explicit self-signed bypass is for development only.
+For a fresh local setup, select `INVENTORY_SOURCE=sqlite` and
+`INVENTORY_PATH=data/inventory.sqlite3`. Use a private local directory; relative
+paths resolve from the repository root. Initialize a **new** source explicitly:
 
-Prepare the database using the sequence below, then start the single app:
+```powershell
+.\.venv\Scripts\python.exe -m invoice_app.storage.base initialize
+.\.venv\Scripts\python.exe -m invoice_app.storage.base status
+```
+
+These are operator commands, not commands executed during this refactor.
+Initialization refuses an existing file. App startup, inventory reads and uploads
+never initialize or migrate a source. Existing installations must explicitly add
+`INVENTORY_SOURCE=sqlserver` to their own `.env`; when SQL settings already exist
+and no source is selected, startup stops instead of switching data. The existing
+`.env` and inventory are never edited automatically. See source choices below.
+
+Prepare the selected source, then start the single app:
 
 ```powershell
 .\.venv\Scripts\python.exe -m streamlit run app.py --server.address 127.0.0.1
@@ -73,6 +92,13 @@ The pinned setup and offline checks are described in [development](docs/DEVELOPM
 [Refactor progress](docs/REFACTOR_PROGRESS.md) records evidence and verification limits.
 
 ## SQL Server
+
+Select `INVENTORY_SOURCE=sqlserver`; `INVENTORY_PATH` is ignored. Install
+`requirements-sqlserver.txt` instead of just `requirements.txt`. Configure
+`SQL_SERVER`, `SQL_DATABASE`, `SQL_DRIVER`, and `SQL_AUTH`; SQL authentication also
+needs `SQL_USER`/`SQL_PASSWORD`. Windows authentication uses the account running
+Python. Keep encrypted certificate verification; self-signed bypass is for local
+development only. The existing ODBC transaction/locking path is retained.
 
 Use a separate schema-administration identity and an isolated database first.
 The workbench never creates a database or applies migrations automatically.
@@ -100,6 +126,70 @@ are SELECT/INSERT/UPDATE on the app tables and UPDATE on `InternalSkuSequence`,
 without schema administration, db_owner, or sysadmin rights. Internal SKUs remain
 separate from supplier codes and barcodes; processed-only uniqueness and supplier
 mapping provenance constraints remain in place.
+
+## Local inventory sources
+
+`INVENTORY_SOURCE=sqlite|json|excel|sqlserver` selects exactly one source; there is
+no automatic copying/import/export between sources. `INVENTORY_PATH` is required
+for JSON and Excel and defaults to `data/inventory.sqlite3` for SQLite. Select a
+private local disk path outside shared/synced folders, with Windows folder ACLs
+restricted to the trusted OS user. Network shares are unsupported. Files inside
+`data/` with these inventory extensions and sidecar locks are ignored by Git;
+keep any custom paths outside Git too. SQLite uses Python's standard library and
+requires no SQL Server/ODBC installation or `pyodbc` import.
+
+For JSON, select `json` and a `.json` path, then use the same explicit local
+initialize command. The file is one versioned state document with
+`format_version`, `tables`, and a content `checksum`. Its tables are
+`StoreMetadata`, `InternalSkuSequence`, `Suppliers`, `Products`, `Invoices`,
+`SupplierProductCodes`, `AgentRuns`, `InvoiceLines`, `ProcessingIssues`, and
+`ReviewDrafts`. `StoreMetadata` contains the source UUID/schema version/revision;
+drafts additionally carry their source identity and optimistic review version.
+Table rows must have exactly the schema's columns. IDs are integers, quantities
+and prices are decimal **strings**, and barcodes/SKUs are strings (leading zeros
+are preserved). Nulls remain null. The app validates types, unique keys, decimal
+precision/ranges, statuses and foreign keys before saving the whole state.
+
+For Excel, install `requirements-excel.txt`, select `excel` and an `.xlsx` path,
+then initialize a new workbook. Each table above is one worksheet with the exact
+column names/order from `invoice_app/storage/sql_store.py`; the first row is the
+header. `_Format` stores `format_version` and `checksum`. **All data cells are
+text**, including IDs and decimals. Each ordinary cell contains a JSON scalar
+(for example text `123`, `"00123"`, `"0.2500"` or `null`); formulas/numeric cells
+are rejected. `_Text` holds `Key, Part, Value` rows for JSON values exceeding
+30,000 characters, referenced as `@chunk:<key>` by their table cell. Chunks start
+at part `0` with no gaps. This preserves long draft/evidence snapshots without
+Excel's cell-length truncation. Invoice strings are explicitly written as text
+and cannot become formulas. Unknown workbook layouts are rejected; bringing in
+an external workbook requires separately requested explicit column mapping.
+
+JSON/Excel are **single-writer local sources** with a 64-MB file/200,000 total
+record limit (Excel also bounds expanded ZIP data). Keep the workbook closed in
+Excel and never edit inventory state by hand while using the app. A native
+`filelock` sidecar serializes cooperating processes. Each operation reloads and
+validates state under that lock; posting uses the same transaction-local SQLite
+constraints and shared posting/matching logic as the SQLite adapter. Writes
+increment the revision, validate the complete state, flush a temporary file on
+the same filesystem, recheck the original digest, and atomically replace it.
+Stock, duplicates, mappings, issues, drafts and run-history markers stay together;
+file movement/history reconciliation remains separately retryable and idempotent.
+Corrupt files, changed content checksums, lock conflicts, open workbooks, or a
+failed replacement block writes. These files do not provide database multi-user
+or power-loss guarantees, and a sidecar cannot coordinate arbitrary external
+editors. Do not delete a lock file to bypass a running owner. Restore a backup
+for external edits; no import or checksum-repair command is provided.
+
+Pending reviews are pinned to their original source/path and persistent source
+UUID (legacy SQL drafts bind on their next save). Changing source settings blocks
+actions on an open review. Restore the original source and reload it; source
+switching never migrates a draft or its product choices. The model/provider and
+approval, duplicate, all-or-nothing stock, purchase-cost, selling-price and
+provenance rules are shared across adapters. Authorize disposable-source checks
+before relying on the new adapters; they have not been runtime-verified.
+
+Implementation references: [Python sqlite3](https://docs.python.org/3.11/library/sqlite3.html),
+[openpyxl](https://openpyxl.readthedocs.io/en/stable/tutorial.html), and
+[filelock](https://github.com/tox-dev/filelock). No ORM or fuzzy matcher was added.
 
 ## Controlled operation and optional context
 

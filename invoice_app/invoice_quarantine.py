@@ -11,6 +11,7 @@ from invoice_app.database import DatabaseSettings, connect
 from invoice_app.invoice_models import InvoiceProposal
 from invoice_app.access import require_permission
 from invoice_app.review_drafts import lock_pending, finish_draft, terminal_path
+from invoice_app.storage.sql_store import insert_returning
 
 
 PROJECT_DIR = Path(__file__).resolve().parent.parent
@@ -40,11 +41,11 @@ def quarantine_invoice(
     draft_id: str | None = None,
     draft_version: int | None = None,
 ) -> QuarantineResult:
-    """Record terminal SQL state and a planned path without touching inventory."""
+    """Record a terminal outcome and a planned path without touching inventory."""
 
     require_permission("review")
     if draft_id is None:
-        raise InvoiceQuarantineError("Save and load a durable SQL draft before quarantine.")
+        raise InvoiceQuarantineError("Save and load a durable draft before quarantine.")
     clean_issues = tuple(issue.strip()[:1000] for issue in issues if issue.strip())[:50]
     if not clean_issues:
         raise InvoiceQuarantineError("At least one quarantine issue is required.")
@@ -57,16 +58,13 @@ def quarantine_invoice(
     connection = connect(settings)
     try:
         cursor = connection.cursor()
-        draft = lock_pending(cursor, draft_id, draft_version, path=source_file, proposal=proposal)
+        draft = lock_pending(cursor, draft_id, draft_version, path=source_file, proposal=proposal, settings=settings)
         original_file_name = draft.original_name
         target_file = Path(terminal_path(draft, "Quarantined"))
         supplier_id = _find_existing_supplier(cursor, supplier_name)
-        cursor.execute(
-            "INSERT INTO dbo.Invoices "
-            "(SupplierId, SupplierNameText, InvoiceNumber, InvoiceDate, "
-            "OriginalFileName, StoredFilePath, Status) "
-            "OUTPUT INSERTED.InvoiceId "
-            "VALUES (?, ?, ?, ?, ?, ?, N'Quarantined')",
+        invoice_id = insert_returning(cursor, "Invoices",
+            "SupplierId, SupplierNameText, InvoiceNumber, InvoiceDate, OriginalFileName, StoredFilePath, Status",
+            "?, ?, ?, ?, ?, ?, 'Quarantined'", "InvoiceId",
             supplier_id,
             supplier_name,
             invoice_number,
@@ -74,13 +72,12 @@ def quarantine_invoice(
             original_file_name,
             str(target_file),
         )
-        invoice_id = int(cursor.fetchone()[0])
 
         for issue in clean_issues:
             cursor.execute(
                 "INSERT INTO dbo.ProcessingIssues "
                 "(InvoiceId, IssueType, Description, DetectedValue) "
-                "VALUES (?, N'Validation', ?, NULL)",
+                "VALUES (?, 'Validation', ?, NULL)",
                 invoice_id,
                 issue[:1000],
             )
@@ -100,7 +97,7 @@ def quarantine_invoice(
         if isinstance(error, InvoiceQuarantineError):
             raise
         raise InvoiceQuarantineError(
-            "Quarantine did not return a confirmed result. Reload the SQL draft before retrying; the file remains staged."
+            "Quarantine did not return a confirmed result. Reload the saved draft before retrying; the file remains staged."
         ) from error
     finally:
         connection.close()

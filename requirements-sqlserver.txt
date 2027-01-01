@@ -1,0 +1,3 @@
+# Optional SQL Server source; no server or ODBC driver is installed by pip.
+-r requirements.txt
+pyodbc==5.1.0

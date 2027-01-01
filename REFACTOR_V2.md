@@ -82,7 +82,7 @@ Update the table at the end of each chat. Valid states: PENDING, IN PROGRESS, IM
 | Phase | Scope | Status | Checkpoint / unresolved checks |
 | --- | --- | --- | --- |
 | 1 | Foundation and simplification | IMPLEMENTED — VERIFICATION PENDING | 2027-01-02, main at `70fed03` (uncommitted): aligned AGENTS/handoff/checklist with V2; reused shared tool-output ceiling. Static diff/reference review only; runtime verification not authorized. Retain V1 storage/drafts/posting for Phase 2, agent/tools for Phase 3, reader/source checks for Phase 4, Streamlit/access for Phase 5 and RAG client for Phase 6. No implementation blocker. |
-| 2 | Adaptable inventory storage | PENDING | — |
+| 2 | Adaptable inventory storage | BLOCKED | 2027-01-02, main at `0604978` (uncommitted): storage contract/adapters, shared posting policy, Decimal constraints, locked atomic JSON/Excel replacement, explicit setup and source-bound drafts implemented in draft form; SQL locks retained, ODBC/Excel dependencies optional. Decision required: whether invoice numbers/item identifiers ignore letter case; SQL inherits an uninspected database collation, local keys currently use case-sensitive equality. New local adapters are not approved for operational use until consistent semantics are resolved. Python 3.11 syntax (19 changed files), diff and reference review only; authored regressions, installs, SQL/concurrency, native file replacement and UI acceptance unrun. No source initialized/connected or data/provider changed. Finish Phase 2 after this decision; Phase 3 has not started. |
 | 3 | Framework-based AI agent | PENDING | — |
 | 4 | Document processing optimization | PENDING | — |
 | 5 | User-friendly web interface | PENDING | — |

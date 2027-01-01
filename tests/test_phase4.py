@@ -59,7 +59,7 @@ class IdentityAndTransportTests(OfflineTestCase):
             invoice_quarantine.quarantine_invoice("fictional.pdf", original_file_name="fictional.pdf", issues=("uncertain",))
         source.assert_not_called()
         with patch.dict(os.environ, {"APP_LOCAL_PERMISSIONS": "review,post"}), \
-                patch("invoice_app.database.pyodbc.connect") as sql, self.assertRaises(access.AccessDenied):
+                patch("pyodbc.connect") as sql, self.assertRaises(access.AccessDenied):
             database.connect()
         sql.assert_not_called()
 
@@ -106,7 +106,7 @@ class DurableDraftTests(OfflineTestCase):
         self.assertEqual(snapshot["run"]["tools"][0]["name"], "read_invoice_text")
 
     def test_actual_ui_resume_restores_sql_proposal_without_reading_or_extracting(self):
-        with patch.object(review, "load_draft", return_value=saved_draft()), \
+        with patch.object(drafts, "load_draft", return_value=saved_draft()), \
                 patch.object(review, "catalog_checks") as catalog, \
                 patch.object(review, "read_invoice") as read, patch.object(review, "build_invoice_agent") as agent:
             resumed = review.resume_review(DRAFT_ID)
@@ -136,9 +136,9 @@ class DurableDraftTests(OfflineTestCase):
     def test_terminal_draft_reload_returns_outcome_without_post_or_quarantine(self):
         terminal = saved_draft(status="Processed", invoice_id=10, target_path="offline/processed.pdf")
         with patch.object(invoice_workflow, "load_draft", return_value=terminal), \
-                patch.object(invoice_workflow, "reconcile_draft", return_value=("file pending",)), \
-                patch.object(invoice_workflow, "post_invoice") as post, \
-                patch.object(invoice_workflow, "quarantine_invoice") as quarantine:
+                patch.object(drafts, "reconcile_draft", return_value=("file pending",)), \
+                patch.object(invoice_posting, "post_invoice") as post, \
+                patch.object(invoice_quarantine, "quarantine_invoice") as quarantine:
             result = invoice_workflow.process_extracted_invoice("missing-staged-file.pdf", original_file_name="fictional.pdf",
                 agent_run=AgentRun(proposal(), None, (), ()), approval=InvoiceApproval(approved=True), draft_id=DRAFT_ID)
         self.assertEqual((result.status, result.invoice_id, result.reconciliation_warnings), ("Processed", 10, ("file pending",)))
@@ -169,7 +169,7 @@ class DurableDraftTests(OfflineTestCase):
             result = drafts.save_draft(DRAFT_ID, 3, reading=reading(), agent_run=AgentRun(proposal(), None, (), ()),
                                       selected_products={1: 9})
         self.assertEqual(result.version, 4)
-        lock.assert_called_once_with(connection.cursor.return_value, DRAFT_ID, 3)
+        lock.assert_called_once_with(connection.cursor.return_value, DRAFT_ID, 3, settings=None)
         sql, snapshot_json, actor, status, draft_id = connection.cursor.return_value.execute.call_args.args
         self.assertIn("Version = Version + 1", sql)
         self.assertEqual(json.loads(snapshot_json)["selected_products"], {"1": 9})
@@ -202,15 +202,15 @@ class DurableDraftTests(OfflineTestCase):
         agent = OpenAIInvoiceAgent(client=client, settings=AgentSettings(model="offline-fake"), tools=(tool,))
         draft = review_state(reading=reading(), draft_id=DRAFT_ID, draft_version=3)
         with patch.object(review, "build_invoice_agent", return_value=agent), \
-                patch.object(review, "load_draft", return_value=saved_draft()), \
+                patch.object(drafts, "load_draft", return_value=saved_draft()), \
                 patch.object(review, "reserve_ocr_retry", reserve):
             review.extract_draft(draft)
         self.assertEqual(draft.draft_version, 4)
         self.assertEqual([call[0] for call in events.mock_calls], ["reserve", "ocr"])
-        reserve.assert_called_once_with(DRAFT_ID, 3, 1)
+        reserve.assert_called_once_with(DRAFT_ID, 3, 1, settings=draft.source)
 
     def test_missing_draft_cannot_bypass_the_posting_boundary(self):
-        with patch.object(invoice_posting, "connect") as sql, self.assertRaisesRegex(invoice_posting.InvoicePostingError, "durable SQL"):
+        with patch.object(invoice_posting, "connect") as sql, self.assertRaisesRegex(invoice_posting.InvoicePostingError, "durable review"):
             invoice_posting.post_invoice(proposal(), original_file_name="fictional.pdf", stored_file_path="fictional.pdf",
                                          approval=InvoiceApproval(approved=True))
         sql.assert_not_called()

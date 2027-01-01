@@ -4,10 +4,11 @@ from __future__ import annotations
 
 from invoice_app.database import DatabaseSettings, connect
 from invoice_app.invoice_models import CatalogProduct
+from invoice_app.storage.sql_store import select_limited
 
 
 class InventoryViewError(RuntimeError):
-    """A read-only table could not be loaded from SQL Server."""
+    """A read-only table could not be loaded from the selected source."""
 
 
 def _decimal_text(value: object | None) -> str:
@@ -26,16 +27,15 @@ def load_inventory(
     try:
         with connect(settings) as connection:
             cursor = connection.cursor()
-            cursor.execute(
-                "SELECT TOP (?) InternalSKU, ProductName, Barcode, "
-                "QuantityOnHand, PurchaseCost, SellingPrice "
+            select_limited(cursor,
+                "InternalSKU, ProductName, Barcode, QuantityOnHand, PurchaseCost, SellingPrice",
                 "FROM dbo.Products WHERE IsActive = 1 "
                 "ORDER BY ProductName, ProductId",
                 limit,
             )
             rows = cursor.fetchall()
     except Exception as error:
-        raise InventoryViewError("Inventory could not be loaded from SQL Server.") from error
+        raise InventoryViewError("Inventory could not be loaded. Check the selected source, setup and file locks.") from error
     return [
         {
             "Internal SKU": row[0],
@@ -68,9 +68,8 @@ def search_catalog_products(
     try:
         with connect(settings) as connection:
             cursor = connection.cursor()
-            cursor.execute(
-                "SELECT TOP (?) ProductId, InternalSKU, ProductName, Barcode, "
-                "QuantityOnHand, PurchaseCost "
+            select_limited(cursor,
+                "ProductId, InternalSKU, ProductName, Barcode, QuantityOnHand, PurchaseCost",
                 "FROM dbo.Products WHERE IsActive = 1 AND ("
                 "ProductName LIKE ? ESCAPE '!' OR InternalSKU LIKE ? ESCAPE '!' "
                 "OR Barcode LIKE ? ESCAPE '!') "
@@ -82,7 +81,7 @@ def search_catalog_products(
             )
             rows = cursor.fetchall()
     except Exception as error:
-        raise InventoryViewError("Catalog search could not be completed in SQL Server.") from error
+        raise InventoryViewError("Catalog search could not be completed in the selected inventory source.") from error
 
     return [CatalogProduct(int(row[0]), row[1], row[2], row[3],
                            None if row[4] is None else str(row[4]),
@@ -101,26 +100,26 @@ def load_invoice_history(
     try:
         with connect(settings) as connection:
             cursor = connection.cursor()
-            cursor.execute(
-                "SELECT TOP (?) i.InvoiceId, i.SupplierNameText, i.InvoiceNumber, "
+            select_limited(cursor,
+                "i.InvoiceId, i.SupplierNameText, i.InvoiceNumber, "
                 "i.InvoiceDate, i.Status, i.DuplicateOfInvoiceId, i.UploadedAt, "
                 "(SELECT COUNT(*) FROM dbo.InvoiceLines AS l WHERE l.InvoiceId = i.InvoiceId), "
-                "(SELECT COUNT(*) FROM dbo.ProcessingIssues AS p WHERE p.InvoiceId = i.InvoiceId) "
+                "(SELECT COUNT(*) FROM dbo.ProcessingIssues AS p WHERE p.InvoiceId = i.InvoiceId)",
                 "FROM dbo.Invoices AS i ORDER BY i.InvoiceId DESC",
                 limit,
             )
             rows = cursor.fetchall()
     except Exception as error:
-        raise InventoryViewError("Invoice history could not be loaded from SQL Server.") from error
+        raise InventoryViewError("Invoice history could not be loaded from the selected inventory source.") from error
     return [
         {
             "ID": int(row[0]),
             "Supplier": row[1] or "—",
             "Invoice number": row[2] or "—",
-            "Invoice date": row[3].isoformat() if row[3] else "—",
+            "Invoice date": str(row[3]) if row[3] else "—",
             "Status": row[4],
             "Duplicate of": int(row[5]) if row[5] is not None else None,
-            "Uploaded (UTC)": row[6].strftime("%Y-%m-%d %H:%M") if row[6] else "—",
+            "Uploaded (UTC)": str(row[6]).replace("T", " ")[:16] if row[6] else "—",
             "Lines": int(row[7]),
             "Issues": int(row[8]),
         }
@@ -157,7 +156,7 @@ def load_invoice_details(
             )
             issue_rows = cursor.fetchall()
     except Exception as error:
-        raise InventoryViewError("Invoice details could not be loaded from SQL Server.") from error
+        raise InventoryViewError("Invoice details could not be loaded from the selected inventory source.") from error
     lines = [
         {
             "Line": int(row[0]),

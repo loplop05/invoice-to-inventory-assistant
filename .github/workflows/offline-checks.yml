@@ -17,8 +17,10 @@ jobs:
           cache: pip
           cache-dependency-path: |
             requirements.txt
+            requirements-sqlserver.txt
+            requirements-excel.txt
             constraints.txt
-      - run: python -m pip install -r requirements.txt
+      - run: python -m pip install -r requirements-sqlserver.txt -r requirements-excel.txt
       - run: python -m pip check
-      - run: python -c "import streamlit, pymupdf, openai, pydantic, dotenv, pyodbc, PIL"
+      - run: python -c "import streamlit, pymupdf, openai, pydantic, dotenv, pyodbc, PIL, filelock, openpyxl, defusedxml"
       - run: python -m unittest discover -s tests -t . -v

@@ -61,7 +61,7 @@ class PostingTests(OfflineTestCase):
         statements = self.statements()
         duplicate_query = next(args for args in statements if "SELECT TOP 1 InvoiceId" in args[0])
         self.assertIn("UPDLOCK, HOLDLOCK", duplicate_query[0])
-        self.assertIn("Status = N'Processed'", duplicate_query[0])
+        self.assertIn("Status = 'Processed'", duplicate_query[0])
         self.assertEqual(duplicate_query[1:], (2, "INV-42"))
         stock = next(args for args in statements if "SET QuantityOnHand" in args[0])
         self.assertEqual(stock[1:], (Decimal("3"), Decimal("0.10"), 5))
@@ -71,7 +71,7 @@ class PostingTests(OfflineTestCase):
         self.assertIn("SourceInvoiceId", mapping[0])
         self.assertEqual(mapping[1:], (2, 5, "PEN-1", 10, 2, "PEN-1"))
         self.assertTrue(any("INSERT INTO dbo.InvoiceLines" in args[0] for args in statements))
-        self.assertIn("SET Status = N'Processed'", statements[-1][0])
+        self.assertIn("SET Status = 'Processed'", statements[-1][0])
         self.assertTrue(all("SellingPrice" not in args[0] for args in statements))
         self.connection.commit.assert_called_once_with()
         self.finish_draft.assert_called_once()
@@ -84,7 +84,7 @@ class PostingTests(OfflineTestCase):
         result = self.post()
         self.assertEqual((result.status, result.duplicate_of_invoice_id, result.line_count), ("Duplicate", 7, 0))
         statements = self.statements()
-        self.assertIn("N'Duplicate'", statements[-1][0])
+        self.assertIn("'Duplicate'", statements[-1][0])
         self.assertEqual(statements[-1][-1], 7)
         for args in statements:
             self.assertNotIn("dbo.Products", args[0])
@@ -179,7 +179,7 @@ class PostingTests(OfflineTestCase):
             self.post(draft)
         self.assertEqual(line_inserts, 2)
         self.assertTrue(any("INSERT INTO dbo.SupplierProductCodes" in args[0] for args in self.statements()))
-        self.assertFalse(any("SET Status = N'Processed'" in args[0] for args in self.statements()))
+        self.assertFalse(any("SET Status = 'Processed'" in args[0] for args in self.statements()))
         self.connection.commit.assert_not_called()
         self.connection.rollback.assert_called_once()
         self.connection.close.assert_called_once()
@@ -311,16 +311,16 @@ class MatchingTests(OfflineTestCase):
         self.cursor.fetchone.return_value = (7, 2, "INV-42", "Processed", None)
         with patch("invoice_app.inventory_lookup.connect", return_value=self.connection):
             result = inventory_lookup.check_duplicate(2, " INV-42 ", exclude_invoice_id=10)
-        sql, parameters = self.cursor.execute.call_args.args
+        sql, *parameters = self.cursor.execute.call_args.args
         self.assertEqual(parameters, [2, "INV-42", 10])
-        self.assertIn("Status = N'Processed'", sql)
+        self.assertIn("Status = 'Processed'", sql)
         self.assertIn("InvoiceId <> ?", sql)
         self.assertTrue(result["is_duplicate"])
         self.assertEqual(result["existing_invoice"]["invoice_id"], 7)
         self.cursor.fetchone.return_value = None
         with patch("invoice_app.inventory_lookup.connect", return_value=self.connection):
             result = inventory_lookup.check_duplicate(2, "x'; DROP TABLE dbo.Products;--")
-        sql, parameters = self.cursor.execute.call_args.args
+        sql, *parameters = self.cursor.execute.call_args.args
         self.assertNotIn("DROP TABLE", sql)
         self.assertIn("DROP TABLE", parameters[1])
         self.assertFalse(result["is_duplicate"])
@@ -332,6 +332,206 @@ class ConnectionContractTests(OfflineTestCase):
             server="offline", database="OfflineOnly", driver="ODBC Driver 18 for SQL Server",
             auth="windows", trust_server_certificate=True,
         )
-        with patch("invoice_app.database.pyodbc.connect") as odbc:
+        with patch("pyodbc.connect") as odbc:
             connect(settings)
         odbc.assert_called_once_with(settings.connection_string(), timeout=10, autocommit=False)
+
+
+class LocalStorageContracts(OfflineTestCase):
+    """Disposable local adapters, with fictional proposals and no OCR/API calls.
+
+    These checks are authored but must only be run after explicit authorization.
+    Source corroboration is replaced here; passing would not verify extraction.
+    """
+
+    def make_store(self, kind, root):
+        from contextlib import closing
+        from invoice_app.storage.sql_store import SQLiteStore, open_sqlite, initialize_sqlite
+        from invoice_app.storage.file_store import FileStore, export_state, replace_state
+        path = root / {"sqlite": "inventory.sqlite3", "json": "inventory.json", "excel": "inventory.xlsx"}[kind]
+        if kind == "sqlite":
+            path.touch(exist_ok=False)
+            with closing(open_sqlite(path)) as raw:
+                initialize_sqlite(raw)
+            return SQLiteStore(path)
+        with closing(open_sqlite()) as raw:
+            initialize_sqlite(raw)
+            replace_state(path, kind, export_state(raw), raw, None)
+        return FileStore(kind, path)
+
+    def saved_review(self, store, root, invoice, *, new_lines=()):
+        from uuid import uuid4
+        from invoice_app import review_drafts as drafts
+        from invoice_app.invoice_agent import AgentRun
+        source = root / "inbox" / (uuid4().hex + ".pdf")
+        source.parent.mkdir(exist_ok=True)
+        source.write_bytes(b"Fictional fixture bytes, not an extracted invoice")
+        run = AgentRun(invoice, "fictional-fixture", (), ())
+        saved = drafts.create_draft(source, source.name, agent_run=run, settings=store)
+        return drafts.save_draft(saved.draft_id, saved.version, reading=reading(), agent_run=run,
+                                 new_product_lines=new_lines, settings=store)
+
+    def test_each_local_source_posts_once_recovers_and_rolls_back_a_late_line_failure(self):
+        from contextlib import closing
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from invoice_app import review_drafts as drafts
+        from invoice_app.inventory_views import load_invoice_details
+        for kind in ("sqlite", "json", "excel"):
+            with self.subTest(source=kind), TemporaryDirectory() as directory, \
+                    patch.object(drafts, "DATA_DIR", Path(directory)), \
+                    patch.object(posting, "validate_source_file", return_value=[]):
+                root = Path(directory)
+                store = self.make_store(kind, root)
+                saved = self.saved_review(store, root, proposal(), new_lines=(1,))
+                result = store.post(proposal(), original_file_name="fixture.pdf", stored_file_path=saved.source_path,
+                                    approval=InvoiceApproval(approved=True, create_new_line_numbers=(1,)),
+                                    draft_id=saved.draft_id, draft_version=saved.version)
+                self.assertEqual((result.status, result.created_internal_skus), ("Processed", ("NEW-000001",)))
+                self.assertEqual(store.reconcile(saved.draft_id), ())
+                self.assertEqual(store.reconcile(saved.draft_id), ())
+                self.assertTrue(store.load_draft(saved.draft_id).file_ready)
+                self.assertIsNotNone(store.load_draft(saved.draft_id).agent_run_id)
+                self.assertEqual(Decimal(store.inventory()[0]["On hand"]), Decimal("3"))
+                self.assertEqual(Decimal(store.inventory()[0]["Purchase cost (JOD)"]), Decimal("0.10"))
+                self.assertEqual(len(load_invoice_details(result.invoice_id, settings=store)[0]), 1)
+                self.assertEqual(store.catalog(proposal()).match_results[1].status, "matched")
+
+                duplicate = self.saved_review(store, root, proposal())
+                outcome = store.post(proposal(), original_file_name="duplicate.pdf", stored_file_path=duplicate.source_path,
+                                     approval=InvoiceApproval(approved=True), draft_id=duplicate.draft_id,
+                                     draft_version=duplicate.version)
+                self.assertEqual((outcome.status, outcome.duplicate_of_invoice_id), ("Duplicate", result.invoice_id))
+                self.assertEqual(Decimal(store.inventory()[0]["On hand"]), Decimal("3"))
+
+                with closing(store.connect()) as connection:
+                    connection.cursor().execute("UPDATE dbo.Products SET SellingPrice = ? WHERE ProductId = 1", "9.5000")
+                    connection.commit()
+                invoice = proposal()
+                invoice.invoice_number = field("INV-43")
+                saved = self.saved_review(store, root, invoice)
+                store.post(invoice, original_file_name="second.pdf", stored_file_path=saved.source_path,
+                           approval=InvoiceApproval(approved=True), draft_id=saved.draft_id, draft_version=saved.version)
+                self.assertEqual(Decimal(store.inventory()[0]["On hand"]), Decimal("6"))
+                self.assertEqual(Decimal(store.inventory()[0]["Selling price (JOD)"]), Decimal("9.5000"))
+
+                invoice.invoice_number = field("INV-44")
+                invoice.items.append(invoice.items[0].model_copy(deep=True, update={
+                    "line_number": 2, "product_name": field("Black Ink"), "supplier_sku": field("INK-1"),
+                }))
+                invoice.subtotal = invoice.tax = invoice.total = None
+                saved = self.saved_review(store, root, invoice, new_lines=(2,))
+                original = posting._save_supplier_mapping
+                count = 0
+
+                def fail_second(*args, **kwargs):
+                    nonlocal count
+                    count += 1
+                    if count == 2:
+                        raise RuntimeError("Deliberate second-line failure")
+                    return original(*args, **kwargs)
+
+                with patch.object(posting, "_save_supplier_mapping", side_effect=fail_second), \
+                        self.assertRaises(posting.InvoicePostingError):
+                    store.post(invoice, original_file_name="rollback.pdf", stored_file_path=saved.source_path,
+                               approval=InvoiceApproval(approved=True, create_new_line_numbers=(2,)),
+                               draft_id=saved.draft_id, draft_version=saved.version)
+                self.assertEqual(len(store.inventory()), 1)
+                self.assertEqual(Decimal(store.inventory()[0]["On hand"]), Decimal("6"))
+                self.assertEqual(len(store.history()), 3)
+                self.assertEqual(store.load_draft(saved.draft_id).status, "PendingReview")
+                with closing(store.connect()) as connection:
+                    cursor = connection.cursor()
+                    cursor.execute("SELECT COUNT(*) FROM dbo.SupplierProductCodes")
+                    self.assertEqual(cursor.fetchone()[0], 1)
+
+                from invoice_app import invoice_quarantine
+                with patch.object(invoice_quarantine, "INBOX_DIR", root / "inbox"):
+                    store.quarantine(saved.source_path, original_file_name="rollback.pdf", issues=("Reviewer quarantine",),
+                                     proposal=invoice, draft_id=saved.draft_id, draft_version=saved.version)
+                self.assertEqual(store.reconcile(saved.draft_id), ())
+                self.assertEqual(store.load_draft(saved.draft_id).status, "Quarantined")
+                self.assertEqual(Decimal(store.inventory()[0]["On hand"]), Decimal("6"))
+
+                # Copying the persisted source does not authorize its old drafts
+                # to post into another path, even with the same source UUID.
+                from shutil import copyfile
+                from invoice_app.storage.sql_store import SQLiteStore
+                from invoice_app.storage.file_store import FileStore
+                copied = root / ("copied" + store.path.suffix)
+                copyfile(store.path, copied)
+                other = SQLiteStore(copied) if kind == "sqlite" else FileStore(kind, copied)
+                with self.assertRaises(drafts.DraftError):
+                    other.load_draft(saved.draft_id)
+
+    def test_file_edit_conflict_and_failed_replace_preserve_the_saved_inventory(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from invoice_app.storage.base import StorageError
+        for kind in ("json", "excel"):
+            with self.subTest(source=kind), TemporaryDirectory() as directory:
+                store = self.make_store(kind, Path(directory))
+                before = store.path.read_bytes()
+                connection = store.connect()
+                try:
+                    connection.cursor().execute("INSERT INTO dbo.Suppliers (SupplierName) VALUES (?)", "Fictional supplier")
+                    with patch("invoice_app.storage.file_store.os.replace", side_effect=PermissionError("locked")), \
+                            self.assertRaises(PermissionError):
+                        connection.commit()
+                    connection.rollback()
+                finally:
+                    connection.close()
+                self.assertEqual(store.path.read_bytes(), before)
+                connection = store.connect()
+                try:
+                    connection.cursor().execute("INSERT INTO dbo.Suppliers (SupplierName) VALUES (?)", "Fictional supplier")
+                    store.path.write_bytes(before + b"external edit")
+                    with self.assertRaises(StorageError):
+                        connection.commit()
+                    connection.rollback()
+                finally:
+                    connection.close()
+                self.assertEqual(store.path.read_bytes(), before + b"external edit")
+
+    def test_default_selection_and_draft_source_switch_fail_closed(self):
+        import os
+        from pathlib import Path
+        from invoice_app import invoice_review as review
+        from invoice_app.storage.base import StorageError, StorageSettings
+        from invoice_app.storage.sql_store import SQLiteStore
+        from tests.test_extraction_flow import review_state
+        with patch.dict(os.environ, {}, clear=True):
+            self.assertEqual(StorageSettings.from_environment().source, "sqlite")
+            os.environ["SQL_SERVER"] = "offline.invalid"
+            with self.assertRaises(StorageError):
+                StorageSettings.from_environment()
+        source = SQLiteStore(Path("offline-original.sqlite3"))
+        draft = review_state(source=source, agent_run=SimpleNamespace(proposal=proposal(), validation_issues=()))
+        with patch.object(review, "get_store", return_value=SQLiteStore(Path("different.sqlite3"))):
+            self.assertFalse(review.draft_posting_ready(draft, draft.agent_run))
+            with self.assertRaises(review.DraftError):
+                review.review_source(draft)
+
+    def test_excel_preserves_long_evidence_and_literal_formula_text(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from invoice_app import review_drafts as drafts
+        from invoice_app.document_reader import InvoiceReading, PageReading
+        from invoice_app.invoice_agent import AgentRun
+        with TemporaryDirectory() as directory, patch.object(drafts, "DATA_DIR", Path(directory)):
+            root = Path(directory)
+            store = self.make_store("excel", root)
+            invoice = proposal()
+            invoice.items[0].product_name = field('=HYPERLINK("https://untrusted.invalid","not executed")')
+            invoice.items[0].supplier_sku = field("00123")
+            saved = self.saved_review(store, root, invoice, new_lines=(1,))
+            evidence = InvoiceReading([PageReading(1, "PDF text extraction", "a" * 25000),
+                                       PageReading(2, "PDF text extraction", "b" * 25000)])
+            saved = drafts.save_draft(saved.draft_id, saved.version, reading=evidence,
+                                      agent_run=AgentRun(invoice, None, (), ()), new_product_lines=(1,), settings=store)
+            restored = store.load_draft(saved.draft_id)
+            actual, run, _, choices = drafts.restore_snapshot(restored.snapshot)
+            self.assertEqual(actual.text, evidence.text)
+            self.assertEqual(run.proposal.items[0].supplier_sku.value, "00123")
+            self.assertEqual(run.proposal.items[0].product_name.value, invoice.items[0].product_name.value)
+            self.assertEqual(choices, (1,))

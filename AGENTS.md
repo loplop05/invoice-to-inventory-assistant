@@ -4,7 +4,7 @@
 
 Build a simple internal web app that reads English supplier invoices and updates the selected inventory source after a purchasing or warehouse employee approves the reviewed draft.
 
-`REFACTOR_V2.md` defines the approved V2 scope and is the single V2 progress tracker. Implement exactly one numbered phase per chat on the existing `main` branch. V2 introduces interchangeable SQLite/Excel/JSON/SQL Server storage, a Pydantic AI agent, and a NiceGUI UI in their assigned phases. Keep the current SQL Server/Streamlit/custom agent implementation working until its replacement is safely integrated; these V2 targets are not implemented capabilities yet. Never switch or migrate existing inventory automatically. Historical V1 phase completion and release restrictions do not prohibit the approved V2 phases; authorization requirements for verification and external actions still apply.
+`REFACTOR_V2.md` defines the approved V2 scope and is the single V2 progress tracker. Implement exactly one numbered phase per chat on the existing `main` branch. V2 introduces interchangeable SQLite/Excel/JSON/SQL Server storage, a Pydantic AI agent, and a NiceGUI UI in their assigned phases. Consult the tracker for implementation and verification status; retain working implementations until their replacements are safely integrated. Never switch or migrate existing inventory automatically. Historical V1 phase completion and release restrictions do not prohibit the approved V2 phases; authorization requirements for verification and external actions still apply.
 
 The MVP is agreed. Continue implementation within the requirements below. If a choice would change inventory behavior, invoice data, duplicate handling, or the AI provider, ask Ammar one focused question before deciding.
 
@@ -20,7 +20,7 @@ The MVP is agreed. Continue implementation within the requirements below. If a c
 - Let a person correct catalog matches in the review workbench and approve before posting. Do not make them approve each extracted field when validation passes.
 - If the agent cannot resolve a required field or validation problem, quarantine the entire original invoice in a separate folder and write an issue log. Make no inventory changes for that invoice.
 - Do not post only some lines from an invoice when another required line is uncertain.
-- SQL Server is the current inventory backend. V2 adds SQLite, Excel and JSON under the same posting safeguards; SQLite becomes the default only for a fresh V2 setup in the storage phase.
+- SQLite, Excel, JSON and SQL Server adapters are staged in Phase 2, which is BLOCKED on consistent invoice-number/item-identifier case semantics. New local adapters are not approved for operational use until that decision is resolved; verification is also pending. The staged fresh-setup default is SQLite; existing SQL installations must explicitly select `INVENTORY_SOURCE=sqlserver`. Never initialize, copy or migrate a source automatically. JSON/Excel are single-writer local stores, not multi-user databases.
 - Use the configured OpenAI Responses API model (`OPENAI_MODEL`, currently `gpt-4o-mini`). Keep the API key outside source files.
 - SQL Server authentication details are deferred; ask about them only when database connection work begins.
 
@@ -42,7 +42,7 @@ Keep `app.py` as the root entry point (currently Streamlit; NiceGUI in V2 Phase 
 - Python processing modules: document reading, invoice extraction, product matching, and inventory services.
 - PyMuPDF: extract selectable PDF text and render PDF pages.
 - Tesseract: OCR scanned PDF pages and photos. It must be installed separately from Python packages.
-- Storage: products, supplier codes, invoices, invoice lines, processing issues, durable drafts and history. Preserve the existing SQL Server implementation; add interchangeable sources only in V2 Phase 2.
+- Storage: products, supplier codes, invoices, invoice lines, processing issues, durable drafts and history. `invoice_app/storage/` selects a source and provides its transaction boundary; existing services retain one matching/posting policy. Keep SQL Server locking and native decimal/file-store safeguards. Source changes block pending reviews; legacy SQL reviews require saving the source binding before approval. See README for explicit setup and optional source dependencies.
 - Local folders: data/inbox for new uploads, data/quarantine for invoices the agent cannot safely process, and data/processed for completed invoices.
 
 ### Processing flow

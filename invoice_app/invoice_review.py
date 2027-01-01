@@ -1,6 +1,6 @@
 """Invoice review state and actions, independent of Streamlit rendering.
 
-SQL ReviewDrafts remains lifecycle authority; this dataclass holds the active view,
+The selected source's ReviewDrafts remains lifecycle authority; this holds the active view,
 bounded events and invoice-bound extraction client. It never resumes approval.
 """
 
@@ -15,16 +15,17 @@ from invoice_app.access import AccessDenied, require_permission
 from invoice_app.document_reader import DocumentReadError, InvoiceReading, read_invoice
 from invoice_app.invoice_agent import AgentRun, InvoiceAgentError, OpenAIInvoiceAgent, build_invoice_agent
 from invoice_app.invoice_models import CatalogProduct, InvoiceApproval, InvoiceProposal, ProductMatch
-from invoice_app.inventory_lookup import check_invoice_catalog, apply_product_choice
-from invoice_app.inventory_views import InventoryViewError, load_invoice_details, search_catalog_products
+from invoice_app.inventory_lookup import apply_product_choice
+from invoice_app.inventory_views import InventoryViewError, load_invoice_details
 from invoice_app.invoice_workflow import (
     InvoiceWorkflowError, WorkflowResult, process_extracted_invoice,
     quarantine_extracted_invoice, quarantine_failed_upload, restored_result,
 )
 from invoice_app.review_drafts import (
-    DraftError, TERMINAL, create_draft, save_draft, load_draft, restore_snapshot, reserve_ocr_retry,
+    DraftError, TERMINAL, create_draft, save_draft, restore_snapshot, reserve_ocr_retry,
 )
 from invoice_app.resource_limits import MAX_FILE_BYTES
+from invoice_app.storage.base import InventoryStore, StorageError, get_store
 
 
 INBOX_DIR = Path(__file__).resolve().parent.parent / "data" / "inbox"
@@ -59,10 +60,22 @@ class ReviewState:
     duplicate_result: dict | None = None
     posted_lines: list[dict] = field(default_factory=list)
     posted_details_error: str | None = None
+    source: InventoryStore = field(default_factory=get_store, repr=False)
 
 
 def utc_now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def review_source(draft: ReviewState) -> InventoryStore:
+    """Keep a pending review pinned, even if environment settings are changed."""
+    try:
+        source = getattr(draft, "source", None)
+        if source is None or source.identity != get_store().identity:
+            raise DraftError("Inventory source changed. Restore the original source and reload the saved review.")
+        return source
+    except StorageError as error:
+        raise DraftError(str(error)) from None
 
 
 def add_event(draft: ReviewState, title: str, source: str, status: str, details: object,
@@ -82,6 +95,7 @@ def save_review(draft: ReviewState) -> bool:
             agent_run=draft.agent_run, selected_products=draft.selected_products,
             new_product_lines=draft.new_product_lines,
             model_name=draft.extraction_agent.settings.model if draft.extraction_agent else None,
+            settings=review_source(draft),
         )
         draft.draft_version, draft.persistence_error = saved.version, None
         return True
@@ -91,19 +105,23 @@ def save_review(draft: ReviewState) -> bool:
 
 
 def resume_review(draft_id: str) -> ReviewState:
-    saved = load_draft(draft_id)
+    source = get_store()
+    saved = source.load_draft(draft_id)
     reading, run, selected, new_lines = restore_snapshot(saved.snapshot)
     draft = ReviewState(
         draft_id=saved.draft_id, draft_version=saved.version, signature=saved.source_hash,
         file_key=saved.draft_id, original_name=saved.original_name,
         stored_name=Path(saved.source_path).name, stored_path=saved.source_path,
-        reading=reading, agent_run=run, selected_products=selected, new_product_lines=list(new_lines),
+        reading=reading, agent_run=run, selected_products=selected, new_product_lines=list(new_lines), source=source,
     )
     if saved.status in TERMINAL:
-        draft.workflow_result = restored_result(saved)
-    elif run is not None:
-        catalog_checks(draft, run.proposal)
-    add_event(draft, "Restored saved draft", "SQL Server", saved.status,
+        draft.workflow_result = restored_result(saved, source)
+    else:
+        if not saved.snapshot.get("source_identity"):
+            draft.persistence_error = "Save this legacy review to bind it to the selected inventory source before approval."
+        if run is not None:
+            catalog_checks(draft, run.proposal)
+    add_event(draft, "Restored saved draft", "Inventory source", saved.status,
                {"draft_id": saved.draft_id, "version": saved.version})
     return draft
 
@@ -123,10 +141,14 @@ def record_agent_tool_events(draft: ReviewState, run: AgentRun | InvoiceAgentErr
 
 
 def catalog_checks(draft: ReviewState, proposal: InvoiceProposal) -> None:
-    result = check_invoice_catalog(proposal)
+    try:
+        result = review_source(draft).catalog(proposal)
+    except DraftError as error:
+        draft.lookup_errors = [str(error)]
+        return
     for call in result.lookup_calls:
         add_event(
-            draft, call["title"], "Cached SQL outcome" if call["cached"] else "SQL Server response",
+            draft, call["title"], "Cached inventory outcome" if call["cached"] else "Inventory source response",
             "Failed" if call["error"] else "Cached" if call["cached"] else "Completed",
             {"result": call["result"], "error": call["error"], "cached": call["cached"]},
             started_at=call["started_at"], completed_at=call["completed_at"],
@@ -139,10 +161,11 @@ def catalog_checks(draft: ReviewState, proposal: InvoiceProposal) -> None:
 def extract_draft(draft: ReviewState) -> AgentRun:
     """Keep one invoice-bound agent, including its OCR outcomes, on review retry."""
     require_permission("review")
+    source = review_source(draft)
     if draft.draft_id:
-        saved = load_draft(draft.draft_id)
+        saved = source.load_draft(draft.draft_id)
         if saved.status in TERMINAL or saved.version != draft.draft_version:
-            raise InvoiceAgentError("The saved draft changed or completed. Reload the SQL outcome before extraction.")
+            raise InvoiceAgentError("The saved draft changed or completed. Reload the saved outcome before extraction.")
     if draft.extraction_agent is None:
         draft.extraction_agent = build_invoice_agent(draft.stored_path, draft.reading)
         tool = draft.extraction_agent.tools.get("read_invoice_text")
@@ -153,6 +176,7 @@ def extract_draft(draft: ReviewState) -> AgentRun:
                     raise DraftError("OCR accepts only a page number.")
                 draft.draft_version = reserve_ocr_retry(
                     draft.draft_id, draft.draft_version, arguments["page_number"],
+                    settings=review_source(draft),
                 )
                 return tool.handler(arguments)
             draft.extraction_agent.tools["read_invoice_text"] = replace(tool, handler=read_page)
@@ -170,12 +194,13 @@ def quarantine_failed_draft(draft: ReviewState, issue: str) -> None:
         result = quarantine_failed_upload(
             draft.stored_path, original_file_name=draft.original_name, issue=issue,
             draft_id=draft.draft_id, draft_version=draft.draft_version,
+            settings=review_source(draft),
         )
         draft.workflow_result = result
         add_event(draft, "Quarantine unreadable invoice", "Quarantine workflow response",
                    result.status, {"invoice_id": result.invoice_id, "issues": list(result.issues)},
                    started_at=started, completed_at=utc_now())
-    except InvoiceWorkflowError as error:
+    except (InvoiceWorkflowError, DraftError) as error:
         draft.workflow_error = str(error)
         add_event(draft, "Quarantine unreadable invoice", "Quarantine workflow response",
                    "Failed", str(error), started_at=started, completed_at=utc_now())
@@ -207,6 +232,10 @@ def resolve_line(draft: ReviewState, number: int, product: CatalogProduct) -> No
 
 
 def draft_posting_ready(draft: ReviewState, run: AgentRun) -> bool:
+    try:
+        review_source(draft)
+    except DraftError:
+        return False
     if (draft.persistence_error or run.validation_issues or draft.lookup_errors
             or draft.posting_in_progress or not Path(draft.stored_path).is_file()
             or (draft.duplicate_result or {}).get("is_duplicate")):
@@ -231,7 +260,7 @@ def approve_invoice(draft: ReviewState, *, record_duplicate: bool = False, busy=
     started = utc_now()
     draft.posting_in_progress = True
     try:
-        with busy("Posting the approved invoice in one SQL transaction…"):
+        with busy("Posting the approved invoice atomically…"):
             result = process_extracted_invoice(
                 draft.stored_path, original_file_name=draft.original_name,
                 agent_run=run, approval=InvoiceApproval(
@@ -239,6 +268,7 @@ def approve_invoice(draft: ReviewState, *, record_duplicate: bool = False, busy=
                     create_new_line_numbers=tuple(draft.new_product_lines),
                 ),
                 draft_id=draft.draft_id, draft_version=draft.draft_version,
+                settings=review_source(draft),
             )
         draft.workflow_result, draft.workflow_error = result, None
         add_event(draft, "Approve and post invoice", "Invoice workflow response", result.status,
@@ -251,15 +281,15 @@ def approve_invoice(draft: ReviewState, *, record_duplicate: bool = False, busy=
                    }, started_at=started, completed_at=utc_now())
         if result.invoice_id is not None:
             try:
-                lines, issues = load_invoice_details(result.invoice_id)
+                lines, issues = load_invoice_details(result.invoice_id, settings=review_source(draft))
                 draft.posted_lines = lines
-                add_event(draft, "Load committed invoice details", "SQL Server response",
+                add_event(draft, "Load committed invoice details", "Inventory source response",
                            "Completed", {"line_count": len(lines), "issue_count": len(issues)})
             except InventoryViewError as error:
                 draft.posted_details_error = str(error)
-                add_event(draft, "Load committed invoice details", "SQL Server response",
+                add_event(draft, "Load committed invoice details", "Inventory source response",
                            "Failed", str(error))
-    except InvoiceWorkflowError as error:
+    except (InvoiceWorkflowError, DraftError) as error:
         draft.workflow_error = str(error)
         add_event(draft, "Approve and post invoice", "Invoice workflow response", "Unconfirmed",
                    str(error), started_at=started, completed_at=utc_now())
@@ -279,12 +309,13 @@ def quarantine_draft(draft: ReviewState, reason: str) -> None:
         result = quarantine_extracted_invoice(
             draft.stored_path, original_file_name=draft.original_name,
             agent_run=run, issue=reason, draft_id=draft.draft_id, draft_version=draft.draft_version,
+            settings=review_source(draft),
         )
         draft.workflow_result = result
         add_event(draft, "Quarantine whole invoice", "Quarantine workflow response",
                    result.status, {"invoice_id": result.invoice_id, "issues": list(result.issues)},
                    started_at=started, completed_at=utc_now())
-    except InvoiceWorkflowError as error:
+    except (InvoiceWorkflowError, DraftError) as error:
         draft.workflow_error = str(error)
         add_event(draft, "Quarantine whole invoice", "Quarantine workflow response",
                    "Unconfirmed", str(error), started_at=started, completed_at=utc_now())
@@ -293,6 +324,7 @@ def quarantine_draft(draft: ReviewState, reason: str) -> None:
 def start_invoice_review(original_name: str, content: bytes, signature: str) -> ReviewState:
     """Stage and register an upload before reading or making a paid request."""
     require_permission("review")
+    source = get_store()
     if len(content) > MAX_FILE_BYTES:
         raise DraftError("This file is larger than 25 MB. Choose a smaller invoice file.")
     name = Path(original_name.replace("\\", "/")).name
@@ -309,11 +341,11 @@ def start_invoice_review(original_name: str, content: bytes, signature: str) -> 
     except OSError:
         raise DraftError("The upload could not be saved. Check inbox permissions and disk space.") from None
     try:
-        saved = create_draft(stored_path, name)
+        saved = create_draft(stored_path, name, settings=source)
     except DraftError as error:
-        raise DraftError(f"{error}\nThe upload is preserved in the inbox. Use inbox recovery after SQL is available.") from None
+        raise DraftError(f"{error}\nThe upload is preserved in the inbox. Use inbox recovery after storage is available.") from None
     draft = ReviewState(saved.draft_id, saved.version, signature, uuid4().hex[:10],
-                        original_name, stored_name, str(stored_path))
+                        original_name, stored_name, str(stored_path), source=source)
     add_event(draft, "Invoice file saved", "Upload request", "Completed",
               {"file_name": name, "size_bytes": len(content), "stored_name": stored_name})
     return draft
@@ -329,6 +361,7 @@ def read_and_extract(draft: ReviewState, *, retry: bool = False, busy=nullcontex
     started = utc_now()
     title = "Retry invoice reading" if retry else "Read invoice text"
     try:
+        review_source(draft)
         with busy("Retrying invoice reading…" if retry else "Reading invoice pages…"):
             reading = read_invoice(Path(draft.stored_path))
         draft.reading = reading
@@ -338,6 +371,9 @@ def read_and_extract(draft: ReviewState, *, retry: bool = False, busy=nullcontex
                   {"methods": list(reading.methods_used), "pages": len(reading.pages),
                    "unreadable_pages": list(reading.unreadable_pages)},
                   started_at=started, completed_at=utc_now())
+    except DraftError as error:
+        draft.workflow_error = str(error)
+        return
     except DocumentReadError as error:
         draft.read_error = str(error)
         add_event(draft, title, "Document reader response", "Failed", str(error),
@@ -366,7 +402,7 @@ def _extract_and_save(draft: ReviewState, *, retry: bool, quarantine_on_error: b
                   started_at=started, completed_at=utc_now())
         record_agent_tool_events(draft, run)
         catalog_checks(draft, run.proposal)
-    except InvoiceAgentError as error:
+    except (InvoiceAgentError, DraftError) as error:
         draft.agent_error = str(error)
         add_event(draft, title, "OpenAI Responses API response", "Failed", str(error),
                   started_at=started, completed_at=utc_now())
@@ -388,7 +424,7 @@ def retry_failed_upload(draft: ReviewState, *, busy=nullcontext) -> ReviewState:
     require_permission("review")
     if draft.persistence_error:
         return draft
-    saved = load_draft(draft.draft_id)
+    saved = review_source(draft).load_draft(draft.draft_id)
     if saved.status in TERMINAL or saved.version != draft.draft_version or draft.agent_run is not None:
         # SQL/file failure must never turn a saved proposal into another paid request.
         return resume_review(draft.draft_id)
@@ -442,20 +478,20 @@ def compatible_products(products: list[CatalogProduct], barcode: str | None) -> 
 def search_line_catalog(draft: ReviewState, number: int, query: str) -> None:
     started = utc_now()
     try:
-        results = search_catalog_products(query)
+        results = review_source(draft).search(query)
         draft.catalog_search_results[number] = results
         # Activity keeps the same display rows; application logic uses typed products.
         rows = [{"Product ID": p.product_id, "Internal SKU": p.internal_sku, "Product": p.product_name,
                  "Barcode": p.barcode or "—", "On hand": p.quantity_on_hand or "—",
                  "Purchase cost (JOD)": p.purchase_cost or "—"} for p in results]
-        add_event(draft, f"Line {number}: search catalog", "SQL Server response", "Completed",
+        add_event(draft, f"Line {number}: search catalog", "Inventory source response", "Completed",
                   {"query": query, "result_count": len(results), "results": rows},
                   started_at=started, completed_at=utc_now())
-    except InventoryViewError as error:
+    except (InventoryViewError, DraftError) as error:
         draft.catalog_search_results[number] = []
-        add_event(draft, f"Line {number}: search catalog", "SQL Server response", "Failed", str(error),
+        add_event(draft, f"Line {number}: search catalog", "Inventory source response", "Failed", str(error),
                   started_at=started, completed_at=utc_now())
-        raise
+        raise InventoryViewError(str(error)) from None
 
 
 def request_new_product(draft: ReviewState, number: int, description: str) -> None:
