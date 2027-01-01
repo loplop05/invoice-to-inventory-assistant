@@ -12,7 +12,8 @@ from urllib.request import Request, HTTPRedirectHandler, build_opener
 
 from dotenv import load_dotenv
 
-from invoice_app.invoice_agent import AgentTool
+from pydantic import StrictStr
+from pydantic_ai import Tool
 from invoice_app.resource_limits import MAX_RAG_QUESTION_CHARS, MAX_RAG_RESPONSE_BYTES, MAX_TOOL_OUTPUT_CHARS
 
 
@@ -160,34 +161,24 @@ def _invalid_constant(value):
     raise ValueError("Non-finite JSON number.")
 
 
-def create_rag_context_tool(client: RagClient | None = None) -> AgentTool:
+def create_rag_context_tool(client: RagClient | None = None) -> Tool:
     """Create a bounded agent tool for read-only supplier context."""
 
     active_client = client or RagClient()
 
-    def retrieve(arguments: dict[str, Any]) -> dict[str, Any]:
-        if set(arguments) != {"question"} or not isinstance(arguments["question"], str):
+    def retrieve(question: StrictStr) -> dict[str, Any]:
+        if not isinstance(question, str):
             raise ValueError("Supplier context requires only a text question.")
-        if not arguments["question"].strip():
+        if not question.strip():
             raise ValueError("Supplier context requires a nonempty question.")
-        return active_client.ask(arguments["question"].strip()).as_tool_result()
+        return active_client.ask(question.strip()).as_tool_result()
 
-    return AgentTool(
+    return Tool(
+        retrieve,
         name="retrieve_supplier_context",
         description=(
             "Read supplier and product context from the local RAG service. "
             "This tool is advisory only; it cannot change inventory."
         ),
-        parameters={
-            "type": "object",
-            "properties": {
-                "question": {
-                    "type": "string",
-                    "description": "A focused question about supplier or product context.",
-                }
-            },
-            "required": ["question"],
-            "additionalProperties": False,
-        },
-        handler=retrieve,
+        takes_ctx=False, strict=True, sequential=True, max_retries=0,
     )

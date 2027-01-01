@@ -61,7 +61,7 @@ Keep `app.py` as the root entry point (currently Streamlit; NiceGUI in V2 Phase 
 
 ## AI agent role
 
-Use one bounded invoice-processing agent. Keep the current custom execution loop until V2 Phase 3 replaces it with Pydantic AI; do not add a second agent framework or change the configured OpenAI Responses provider/model. The agent may read invoice text, call approved read-only tools, and return structured fields with evidence. The UI review action, not the agent, controls whether a draft is posted or quarantined.
+Use one bounded invoice-processing agent backed by Pydantic AI; do not add a second agent framework or change the configured OpenAI Responses provider/model. Native typed tools and structured output belong to the framework; application hooks enforce resource limits and retain local activity records. The agent may read invoice text, call approved read-only tools, and return structured fields with evidence. The UI review action, not the agent, controls whether a draft is posted or quarantined.
 
 The agent must not run raw SQL or receive database credentials. It must not post inventory before an explicit reviewer approval. Deterministic Python services revalidate the proposal and own all database writes. Posting is allowed only when the full invoice passes checks and is not a duplicate. See docs/AI_AGENT_SCOPE.md for tool boundaries and output format.
 

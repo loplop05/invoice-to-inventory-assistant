@@ -1,5 +1,8 @@
 """Controlled Phase 4 contracts. No database, OCR, network, or model work."""
 
+from pydantic import StrictInt
+from pydantic_ai import Tool
+from pydantic_ai.messages import ModelMessagesTypeAdapter
 from dataclasses import replace
 from hashlib import sha256
 import json
@@ -10,11 +13,11 @@ from unittest.mock import MagicMock, Mock, patch
 
 from invoice_app import access, database, document_reader, invoice_workflow, invoice_posting
 from invoice_app import invoice_quarantine, review_drafts as drafts, rag_client
-from invoice_app.invoice_agent import AgentRun, AgentSettings, AgentTool, InvoiceAgentError, OpenAIInvoiceAgent, ToolCallRecord
+from invoice_app.invoice_agent import AgentRun, AgentSettings, InvoiceAgentError, OpenAIInvoiceAgent, ToolCallRecord
 from invoice_app.invoice_models import InvoiceApproval
 from invoice_app.resource_limits import MAX_INVOICE_TEXT, MAX_RAG_RESPONSE_BYTES, MAX_REQUEST_CHARS
 from tests.helpers import OfflineTestCase, proposal, reading
-from tests.test_agent import response, tool_call
+from tests.test_agent import response, tool_call, fake_model, lookup_tool
 from tests.test_extraction_flow import review_state
 from invoice_app import invoice_review as review
 
@@ -196,10 +199,12 @@ class DurableDraftTests(OfflineTestCase):
         handler = Mock(return_value="alternate fictional evidence")
         events.attach_mock(reserve, "reserve")
         events.attach_mock(handler, "ocr")
-        tool = AgentTool("read_invoice_text", "fake", {"type": "object", "additionalProperties": False}, handler)
-        client = Mock()
-        client.responses.parse.side_effect = [response(calls=[tool_call("read_invoice_text", '{"page_number":1}')]), response(draft=proposal())]
-        agent = OpenAIInvoiceAgent(client=client, settings=AgentSettings(model="offline-fake"), tools=(tool,))
+        def read_page(page_number: StrictInt):
+            return handler({"page_number": page_number})
+        tool = Tool(read_page, name="read_invoice_text", takes_ctx=False, strict=True, sequential=True)
+        client = fake_model()
+        client.reply.side_effect = [response(calls=[tool_call("read_invoice_text", '{"page_number":1}')]), response(draft=proposal())]
+        agent = OpenAIInvoiceAgent(model=client, settings=AgentSettings(model="offline-fake"), tools=(tool,))
         draft = review_state(reading=reading(), draft_id=DRAFT_ID, draft_version=3)
         with patch.object(review, "build_invoice_agent", return_value=agent), \
                 patch.object(drafts, "load_draft", return_value=saved_draft()), \
@@ -300,25 +305,25 @@ class StagedRecoveryTests(OfflineTestCase):
 
 class ResourceLimitTests(OfflineTestCase):
     def test_model_rejects_oversized_invoice_before_any_request(self):
-        client = MagicMock()
-        agent = OpenAIInvoiceAgent(client=client, settings=AgentSettings(model="offline-fake"))
+        client = fake_model()
+        agent = OpenAIInvoiceAgent(model=client, settings=AgentSettings(model="offline-fake"))
         with self.assertRaisesRegex(InvoiceAgentError, "request limit"):
             agent.extract("x" * (MAX_INVOICE_TEXT + 1))
-        client.responses.parse.assert_not_called()
+        client.reply.assert_not_called()
         with self.assertRaises(InvoiceAgentError):
             AgentSettings(model="offline-fake", max_model_calls=11)
 
     def test_tool_output_and_arguments_are_bounded_before_followup(self):
-        client = MagicMock()
-        client.responses.parse.side_effect = [response(calls=[tool_call()]), response(draft=proposal())]
-        tool = AgentTool("lookup", "fake", {"type": "object", "properties": {}, "additionalProperties": False}, lambda arguments: "x" * 20_001)
-        agent = OpenAIInvoiceAgent(client=client, settings=AgentSettings(model="offline-fake"), tools=(tool,))
+        client = fake_model()
+        client.reply.side_effect = [response(calls=[tool_call()]), response(draft=proposal())]
+        tool = lookup_tool(lambda arguments: "x" * 20_001)
+        agent = OpenAIInvoiceAgent(model=client, settings=AgentSettings(model="offline-fake"), tools=(tool,))
         run = agent.extract("fictional text")
         self.assertIsNone(run.tool_calls[0].result)
         self.assertEqual(run.tool_calls[0].error, "Approved tool failed.")
-        self.assertLess(len(json.dumps(client.responses.parse.call_args.kwargs["input"])), MAX_REQUEST_CHARS)
-        client.reset_mock()
-        client.responses.parse.side_effect = [response(calls=[tool_call(arguments='{"x":"' + "x" * 4001 + '"}')])]
+        self.assertLess(len(ModelMessagesTypeAdapter.dump_json(client.reply.call_args.kwargs["messages"])), MAX_REQUEST_CHARS)
+        client.reply.reset_mock()
+        client.reply.side_effect = [response(calls=[tool_call(arguments='{"x":"' + "x" * 4001 + '"}')])]
         with self.assertRaisesRegex(InvoiceAgentError, "arguments exceed"):
             agent.extract("different fictional text")
 

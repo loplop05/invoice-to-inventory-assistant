@@ -6,6 +6,34 @@ The agent extracts invoice fields and uses approved read-only tools. It does not
 
 The agent has no terminal action tools or SQL access. Python services enforce the inventory rules and carry out database changes after reviewer approval.
 
+## Framework and limits
+
+`invoice_app/invoice_agent.py` uses one Pydantic AI `Agent`, native `Tool`
+definitions generated from typed functions, and `NativeOutput(InvoiceProposal)`.
+The framework validates tool arguments and proposal schemas and manages message
+history. There is no custom function dispatcher or JSON parsing loop.
+`OpenAIResponsesModel` uses the existing `OPENAI_MODEL` and environment API key.
+OpenAI response storage and framework instrumentation are disabled explicitly;
+invoice evidence and activity stay in the application's existing local records.
+
+The OpenAI SDK has zero automatic retries. A bounded Tenacity retry in a framework
+request hook permits one API failure retry across the entire extraction. Schema
+validation has one framework output retry; invalid tool arguments fail closed.
+Every attempted request, including failures, consumes the configured model-call
+budget. `UsageLimits` also caps framework requests, tool calls and total output
+tokens; each response retains `OPENAI_MAX_OUTPUT_TOKENS`. A 60-second request
+timeout and an overall deadline bound the run. Payload, tool-result, tool-batch and
+per-page OCR limits remain. Identical validated arguments reuse the actual success
+or failure and original timestamps. A repeated batch with no new work stops.
+The final request removes function tools so the model can return its proposal.
+
+Only the invoice-bound OCR retry and explicitly enabled advisory RAG are exposed.
+Catalog matching and duplicate checks stay in deterministic Python. A framework
+`Model` can be injected into the shared factory for offline checks or a separately
+approved provider configuration; this does not select or enable a local model.
+The synchronous extraction facade currently runs on Streamlit's script thread;
+an async UI must call it from a worker thread.
+
 ## Agent workflow
 
 1. Read invoice text. Use OCR again with adjusted settings when the first read is incomplete.

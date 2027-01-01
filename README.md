@@ -5,10 +5,16 @@ A beginner-friendly Python/Streamlit MVP with selectable local or SQL Server inv
 V2 Phase 2 implements SQLite, JSON and Excel adapters alongside SQL Server.
 Implementation is **complete; verification is pending**. Invoice numbers and item
 identifiers share one case-insensitive policy, confirmed on 2027-01-02. No V2
-runtime, storage or posting check has been run; authorize disposable-source
+storage runtime or posting acceptance has been completed; authorize disposable-source
 acceptance before operational use.
 `REFACTOR_V2.md` is the current tracker. Historical SQL acceptance below describes
 the V1 implementation, not acceptance of these changes.
+
+Extraction now uses Pydantic AI with the configured OpenAI Responses model.
+Typed read-only tools and native structured output replace the custom execution
+loop. Request/tool/retry limits, local OCR reservations, source checks and explicit
+reviewer approval still apply. See the Phase 3 evidence and remaining acceptance
+gates in [the V2 tracker](REFACTOR_V2.md).
 
 ## Current implementation
 

@@ -214,7 +214,7 @@ class RagContractTests(OfflineTestCase):
             with self.subTest(header=header), patch.object(rag, "urlopen") as opened:
                 opened.return_value.__enter__.return_value = BytesIO(json.dumps(payload).encode())
                 settings = rag.RagSettings(True, "https://offline.invalid", 3, **auth)
-                result = rag.create_rag_context_tool(rag.RagClient(settings)).handler({"question": " Context? "})
+                result = rag.create_rag_context_tool(rag.RagClient(settings)).function(question=" Context? ")
                 request = opened.call_args.args[0]
                 self.assertEqual(request.full_url, "https://offline.invalid/api/ask")
                 self.assertEqual(request.get_method(), "POST")

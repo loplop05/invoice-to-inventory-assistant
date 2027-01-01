@@ -1,5 +1,26 @@
 # Reproducible development and offline checks
 
+The extraction dependency is `pydantic-ai-slim[openai,retries]==1.107.8` (MIT).
+Its published requirements support Python 3.11 and the retained OpenAI 2.54.0 /
+Pydantic 2.14.1 pins. Only the OpenAI and retry extras are installed; new
+transitive packages are pinned in `constraints.txt`. Install using the existing
+commands below. The framework owns typed tool schemas, invocation and proposal
+validation. See [agent scope](AI_AGENT_SCOPE.md#framework-and-limits) for request,
+retry, privacy and timeout behavior. No model/provider environment setting changed.
+Upstream references: [release metadata](https://pypi.org/project/pydantic-ai-slim/1.107.8/),
+[OpenAI Responses](https://ai.pydantic.dev/models/openai/),
+[capability hooks](https://ai.pydantic.dev/api/capabilities/),
+[usage limits](https://ai.pydantic.dev/api/usage/).
+
+`tests/test_agent.py` now runs the actual framework using local `FunctionModel`
+responses and an in-memory HTTP transport for the real OpenAI Responses adapter.
+The composition/evaluation/durable-review/resource tests use the same typed tools.
+Windows creates a private socket pair while starting an event loop, so the offline
+harness constructs its loop first and then guards all model/tool execution against
+network, SQL, OCR and document access. It also guards unexpected AsyncOpenAI client
+creation and ignored `.env` loading. These checks establish no live model, OCR,
+RAG, SQL or browser acceptance; current evidence belongs in `REFACTOR_V2.md`.
+
 V2 storage setup is documented in [README](../README.md#local-inventory-sources).
 The default requirements now include `filelock`; `pyodbc` is optional through
 `requirements-sqlserver.txt`, and Excel uses `requirements-excel.txt` (openpyxl,
@@ -32,7 +53,7 @@ py -3.11 -m venv .venv
 .\.venv\Scripts\python.exe -m pip check
 ```
 
-`requirements.txt` pins all seven direct dependencies and automatically
+`requirements.txt` pins the direct dependencies and automatically
 loads `constraints.txt` to pin their transitive dependencies. The snapshot came
 from installed package metadata on 2027-01-01, rather than an unrelated global
 `pip freeze`. The global installation had Pillow 13.0.0, incompatible with

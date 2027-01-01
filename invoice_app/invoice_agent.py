@@ -1,16 +1,26 @@
-"""OpenAI invoice agent with strict output and a bounded application-tool layer."""
+"""Pydantic AI extraction with typed read-only tools and local activity records."""
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
-from typing import Any, Callable, Mapping, TYPE_CHECKING
+from typing import Any, TYPE_CHECKING
 from pathlib import Path
 
 from dotenv import load_dotenv
-from openai import OpenAI
+from openai import AsyncOpenAI, APIError
+from pydantic_ai import Agent, NativeOutput, Tool
+from pydantic_ai.capabilities import AbstractCapability
+from pydantic_ai.exceptions import ModelAPIError
+from pydantic_ai.messages import ModelMessagesTypeAdapter, ToolCallPart
+from pydantic_ai.models import Model
+from pydantic_ai.models.openai import OpenAIResponsesModel
+from pydantic_ai.providers.openai import OpenAIProvider
+from pydantic_ai.usage import RunUsage, UsageLimits
+from tenacity import retry, retry_if_exception_type, stop_after_attempt
 
 from invoice_app.document_reader import InvoiceReading, read_invoice
 from invoice_app.resource_limits import MAX_TOOL_OUTPUT_CHARS
@@ -77,38 +87,6 @@ read_invoice_text tool once for that page when it is available. Compare the new
 reading with the original. If they still disagree on a required value, report
 an issue; do not guess from your confidence score.
 """.strip()
-
-
-ToolHandler = Callable[[dict[str, Any]], Any]
-
-
-@dataclass(frozen=True)
-class AgentTool:
-    """A single approved function the model may call."""
-
-    name: str
-    description: str
-    parameters: Mapping[str, Any]
-    handler: ToolHandler
-
-    def __post_init__(self) -> None:
-        if not self.name or not self.name.replace("_", "").isalnum():
-            raise ValueError("Tool names must contain only letters, numbers, and underscores.")
-        if self.parameters.get("type") != "object":
-            raise ValueError(f"Tool {self.name} must use an object parameter schema.")
-        if self.parameters.get("additionalProperties") is not False:
-            raise ValueError(f"Tool {self.name} must reject additional properties.")
-
-    def to_openai_tool(self) -> dict[str, Any]:
-        """Return the narrow Responses API function schema."""
-
-        return {
-            "type": "function",
-            "name": self.name,
-            "description": self.description,
-            "parameters": dict(self.parameters),
-            "strict": True,
-        }
 
 
 @dataclass(frozen=True)
@@ -185,210 +163,245 @@ class AgentRun:
     usage: dict[str, int] = field(default_factory=dict)
 
 
-class OpenAIInvoiceAgent:
-    """Extract invoice data through OpenAI without owning inventory writes."""
+class InvoiceRunLimits(AbstractCapability):
+    """Framework hooks enforce budgets and retain actual local tool outcomes.
 
-    def __init__(
-        self,
-        *,
-        client: Any | None = None,
-        settings: AgentSettings | None = None,
-        tools: tuple[AgentTool, ...] = (),
-    ) -> None:
-        load_dotenv()
-        self.settings = settings or AgentSettings.from_environment()
+    Pydantic AI owns tool validation, invocation, history and output parsing.
+    The invoice-bound cache also survives an explicit review retry.
+    """
 
-        if client is None:
-            if not os.getenv("OPENAI_API_KEY", "").strip():
-                raise InvoiceAgentError(
-                    "Set OPENAI_API_KEY in the environment before running the invoice agent."
-                )
-            client = OpenAI(max_retries=0)
-        self.client = client
-
-        tool_map: dict[str, AgentTool] = {}
-        for tool in tools:
-            if tool.name in tool_map:
-                raise ValueError(f"Duplicate invoice agent tool: {tool.name}")
-            tool_map[tool.name] = tool
-        self.tools = tool_map
-        # The shared factory creates one agent per invoice. Preserve genuine tool
-        # outcomes across an explicit extraction retry for that same invoice.
-        self._tool_cache: dict[tuple[str, str], tuple[ToolCallRecord, str]] = {}
-        self._cached_invoice_text: str | None = None
-
-    def extract(self, invoice_text: str) -> AgentRun:
-        """Extract one complete proposal; never post or change inventory."""
-
-        tool_records: list[ToolCallRecord] = []
-        if invoice_text != self._cached_invoice_text:
-            self._tool_cache.clear()
-            self._cached_invoice_text = invoice_text
-        usage = dict.fromkeys((
+    def __init__(self, settings: AgentSettings,
+                 cache: dict[tuple[str, str], tuple[ToolCallRecord, Any]]) -> None:
+        self.settings = settings
+        self.cache = cache
+        self.records: list[ToolCallRecord] = []
+        self.seen_requests: set[tuple[str, str]] = set()
+        self.last_round_new_requests = 0
+        self.available_tools: set[str] = set()
+        self.usage = dict.fromkeys((
             "model_calls", "model_retries", "tool_rounds", "tool_requests",
-            "tool_executions", "tool_cache_hits",
+            "tool_executions", "tool_cache_hits", "input_tokens", "output_tokens",
         ), 0)
-        try:
-            return self._extract(invoice_text, tool_records, usage)
-        except InvoiceAgentError as error:
-            # Terminal errors retain the work that actually happened, too.
-            error.tool_calls = tuple(tool_records)
-            error.usage = dict(usage)
-            raise
 
-    def _extract(
-        self, invoice_text: str, tool_records: list[ToolCallRecord], usage: dict[str, int],
-    ) -> AgentRun:
-        if not invoice_text.strip():
-            raise InvoiceAgentError("The invoice has no readable text to extract.")
-        from invoice_app.resource_limits import MAX_INVOICE_TEXT, MAX_REQUEST_CHARS
-        if len(invoice_text) > MAX_INVOICE_TEXT:
-            raise InvoiceAgentError("Invoice text exceeds the request limit.")
+    def final_request(self) -> bool:
+        return (self.usage["model_calls"] >= self.settings.max_model_calls - 1
+                or self.usage["tool_rounds"] >= self.settings.max_tool_rounds
+                or self.usage["tool_requests"] >= self.settings.max_tool_calls)
 
-        input_items: list[dict[str, Any]] = [
-            {"role": "user", "content": invoice_text}
-        ]
-        cache = self._tool_cache
-        seen_requests: set[tuple[str, str]] = set()
-        extraction_retries_left = 1
+    async def prepare_tools(self, ctx, tool_defs):
+        return [] if self.final_request() else tool_defs
 
-        for tool_round in range(self.settings.max_tool_rounds + 1):
-            while True:
-                if len(json.dumps(input_items, ensure_ascii=False)) > MAX_REQUEST_CHARS:
-                    raise InvoiceAgentError("Invoice conversation exceeds the request limit.")
-                if usage["model_calls"] >= self.settings.max_model_calls:
-                    raise InvoiceAgentError("Invoice extraction reached its total model-call limit.")
-                usage["model_calls"] += 1
-                try:
-                    response = self.client.responses.parse(
-                        model=self.settings.model,
-                        instructions=AGENT_INSTRUCTIONS,
-                        input=input_items,
-                        tools=[tool.to_openai_tool() for tool in self.tools.values()],
-                        text_format=InvoiceProposal,
-                        max_output_tokens=self.settings.max_output_tokens,
-                        store=False,
-                        # Reserve the last available response for a proposal.
-                        # A tool request here could never receive a follow-up.
-                        **({"tool_choice": "none"} if self.tools and (
-                            tool_round == self.settings.max_tool_rounds
-                            or usage["model_calls"] == self.settings.max_model_calls
-                        ) else {}),
-                    )
-                    break
-                except Exception as error:
-                    if extraction_retries_left:
-                        if usage["model_calls"] >= self.settings.max_model_calls:
-                            raise InvoiceAgentError(
-                                "Invoice extraction reached its total model-call limit after a failed request."
-                            ) from error
-                        extraction_retries_left -= 1
-                        usage["model_retries"] += 1
-                        continue
+    async def wrap_model_request(self, ctx, *, request_context, handler):
+        from invoice_app.resource_limits import MAX_REQUEST_CHARS
+
+        if self.usage["tool_rounds"] and not self.last_round_new_requests:
+            raise InvoiceAgentError(
+                "Invoice extraction stopped: repeated tool requests made no progress. "
+                "Previous outcomes were reused; no repeated tools were executed."
+            )
+        if len(ModelMessagesTypeAdapter.dump_json(request_context.messages)) > MAX_REQUEST_CHARS:
+            raise InvoiceAgentError("Invoice conversation exceeds the request limit.")
+
+        @retry(stop=stop_after_attempt(2), reraise=True,
+               retry=retry_if_exception_type((ModelAPIError, APIError)))
+        async def request():
+            context = request_context
+            if self.usage["model_calls"] >= self.settings.max_model_calls:
+                raise InvoiceAgentError("Invoice extraction reached its total model-call limit.")
+            # Recheck on transport retry: failed attempts use the same budget.
+            if self.final_request():
+                context = replace(context, model_request_parameters=replace(
+                    context.model_request_parameters, function_tools=[],
+                ), model_settings={**(context.model_settings or {}), "tool_choice": "none"})
+            self.usage["model_calls"] += 1
+            self.available_tools = {tool.name for tool in context.model_request_parameters.function_tools}
+            try:
+                return await handler(context)
+            except (ModelAPIError, APIError) as error:
+                if self.usage["model_retries"]:
                     raise InvoiceAgentError(
                         "OpenAI invoice extraction failed after one retry. "
                         "Check the API key, model, and network."
                     ) from error
+                self.usage["model_retries"] += 1
+                raise
 
-            output_items = list(getattr(response, "output", []) or [])
-            function_calls = [
-                item
-                for item in output_items
-                if getattr(item, "type", None) == "function_call"
-            ]
-            if function_calls:
-                if tool_round >= self.settings.max_tool_rounds:
-                    raise InvoiceAgentError("Invoice extraction reached its tool-round limit.")
-                if usage["tool_requests"] + len(function_calls) > self.settings.max_tool_calls:
-                    raise InvoiceAgentError("Invoice extraction reached its total tool-call limit.")
+        return await request()
 
-                usage["tool_rounds"] += 1
-                new_requests = 0
-                input_items.extend(_model_to_dict(item) for item in output_items)
-                for function_call in function_calls:
-                    name = str(getattr(function_call, "name", ""))
-                    tool = self.tools.get(name)
-                    if tool is None:
-                        raise InvoiceAgentError(
-                            f"The model requested an unapproved tool: {name or '<missing name>'}."
-                        )
+    async def after_model_request(self, ctx, *, request_context, response):
+        from invoice_app.resource_limits import MAX_TOOL_ARGUMENT_CHARS
 
-                    arguments = _parse_arguments(getattr(function_call, "arguments", ""))
-                    key = (name, json.dumps(arguments, sort_keys=True, ensure_ascii=False))
-                    usage["tool_requests"] += 1
-                    if key not in seen_requests:
-                        new_requests += 1
-                        seen_requests.add(key)
-                    if key in cache:
-                        original, result_text = cache[key]
-                        # Retain the original execution's outcome and timestamps.
-                        tool_records.append(replace(original, cached=True))
-                        usage["tool_cache_hits"] += 1
-                    else:
-                        usage["tool_executions"] += 1
-                        tool_started_at = _utc_timestamp()
-                        try:
-                            result = tool.handler(arguments)
-                            result_text = _tool_result_text(result, self.settings.max_tool_output_chars)
-                            record = ToolCallRecord(
-                                name=name,
-                                arguments=arguments,
-                                result=json.loads(result_text) if not isinstance(result, str) else result_text,
-                                started_at=tool_started_at,
-                                completed_at=_utc_timestamp(),
-                            )
-                        except Exception:
-                            result_text = json.dumps({
-                                "error": "Approved tool failed. Do not invent a replacement result."
-                            })
-                            record = ToolCallRecord(
-                                name=name,
-                                arguments=arguments,
-                                error="Approved tool failed.",
-                                started_at=tool_started_at,
-                                completed_at=_utc_timestamp(),
-                            )
-                        cache[key] = (record, result_text)
-                        tool_records.append(record)
+        self.usage["input_tokens"] += response.usage.input_tokens
+        self.usage["output_tokens"] += response.usage.output_tokens
+        calls = [part for part in response.parts if isinstance(part, ToolCallPart)]
+        if not calls:
+            return response
+        # Reject an entire oversized/unapproved batch before any tool executes.
+        if any(call.tool_name not in self.available_tools for call in calls):
+            raise InvoiceAgentError("The model requested an unapproved or unavailable tool.")
+        if self.usage["tool_rounds"] >= self.settings.max_tool_rounds:
+            raise InvoiceAgentError("Invoice extraction reached its tool-round limit.")
+        if self.usage["tool_requests"] + len(calls) > self.settings.max_tool_calls:
+            raise InvoiceAgentError("Invoice extraction reached its total tool-call limit.")
+        if any(len(call.args_as_json_str()) > MAX_TOOL_ARGUMENT_CHARS for call in calls):
+            raise InvoiceAgentError("Tool arguments exceed the request limit.")
+        self.usage["tool_requests"] += len(calls)
+        self.usage["tool_rounds"] += 1
+        self.last_round_new_requests = 0
+        return response
 
-                    input_items.append(
-                        {
-                            "type": "function_call_output",
-                            "call_id": getattr(function_call, "call_id", ""),
-                            "output": result_text,
-                        }
-                    )
-                if not new_requests:
-                    raise InvoiceAgentError(
-                        "Invoice extraction stopped: repeated tool requests made no progress. "
-                        "Previous outcomes were reused; no repeated tools were executed."
-                    )
-                continue
+    async def on_tool_validate_error(self, ctx, *, call, tool_def, args, error):
+        # Exception text can embed invoice content; keep only a safe local status.
+        self.records.append(ToolCallRecord(
+            name=call.tool_name, arguments={}, error="Tool arguments failed validation.",
+            started_at=_utc_timestamp(), completed_at=_utc_timestamp(),
+        ))
+        raise error
 
-            proposal = getattr(response, "output_parsed", None)
-            if not isinstance(proposal, InvoiceProposal):
-                status = getattr(response, "status", "unknown")
-                raise InvoiceAgentError(
-                    f"OpenAI did not return a complete structured invoice proposal (status: {status})."
-                )
+    async def wrap_tool_execute(self, ctx, *, call, tool_def, args, handler):
+        key = (call.tool_name, json.dumps(args, sort_keys=True, ensure_ascii=False))
+        if key not in self.seen_requests:
+            self.seen_requests.add(key)
+            self.last_round_new_requests += 1
+        if key in self.cache:
+            original, result = self.cache[key]
+            self.records.append(replace(original, cached=True))
+            self.usage["tool_cache_hits"] += 1
+            return result
 
-            normalized_proposal = normalize_invoice_codes(proposal)
-            return AgentRun(
-                proposal=normalized_proposal,
-                response_id=getattr(response, "id", None),
-                tool_calls=tuple(tool_records),
-                validation_issues=tuple(validate_invoice_proposal(normalized_proposal)),
-                raw_proposal=proposal,
-                usage=dict(usage),
+        self.usage["tool_executions"] += 1
+        started = _utc_timestamp()
+        try:
+            result = await handler(args)
+            text = json.dumps(result, ensure_ascii=False, default=str)
+            if len(text) > self.settings.max_tool_output_chars:
+                raise InvoiceAgentError("Tool output exceeds the resource limit.")
+            record = ToolCallRecord(
+                name=call.tool_name, arguments=args, result=result,
+                started_at=started, completed_at=_utc_timestamp(),
             )
+        except asyncio.CancelledError:
+            record = ToolCallRecord(
+                name=call.tool_name, arguments=args,
+                error="Approved tool timed out or was cancelled.",
+                started_at=started, completed_at=_utc_timestamp(),
+            )
+            self.records.append(record)
+            self.cache[key] = (record, {"error": record.error})
+            raise
+        except Exception:
+            result = {"error": "Approved tool failed. Do not invent a replacement result."}
+            record = ToolCallRecord(
+                name=call.tool_name, arguments=args, error="Approved tool failed.",
+                started_at=started, completed_at=_utc_timestamp(),
+            )
+        self.cache[key] = (record, result)
+        self.records.append(record)
+        return result
 
-        raise InvoiceAgentError("The invoice agent stopped without a final proposal.")
+
+class OpenAIInvoiceAgent:
+    """Existing extraction interface backed by one Pydantic AI agent.
+
+    A framework Model can be injected for offline checks or later explicitly
+    approved providers. Normal execution always uses OpenAI Responses.
+    """
+
+    def __init__(self, *, client: AsyncOpenAI | None = None,
+                 settings: AgentSettings | None = None, tools: tuple[Tool, ...] = (),
+                 model: Model | None = None) -> None:
+        load_dotenv()
+        self.settings = settings or AgentSettings.from_environment()
+        self.client = client
+        self.model = model
+        if len({tool.name for tool in tools}) != len(tools):
+            raise ValueError("Duplicate invoice agent tool.")
+        self.tools = {tool.name: tool for tool in tools}
+        self._tool_cache: dict[tuple[str, str], tuple[ToolCallRecord, Any]] = {}
+        self._cached_invoice_text: str | None = None
+
+    async def _extract(self, invoice_text: str, limits: InvoiceRunLimits) -> AgentRun:
+        # Each extraction owns its async client/event loop. Review retry must not
+        # reuse an HTTP client bound to the previous Streamlit thread's closed loop.
+        client = self.client
+        owned_client = None
+        framework_usage = RunUsage()
+        try:
+            model = self.model
+            if model is None:
+                if client is None:
+                    if not os.getenv("OPENAI_API_KEY", "").strip():
+                        raise InvoiceAgentError(
+                            "Set OPENAI_API_KEY in the environment before running the invoice agent."
+                        )
+                    owned_client = client = AsyncOpenAI(max_retries=0, timeout=60.0)
+                model = OpenAIResponsesModel(self.settings.model, provider=OpenAIProvider(openai_client=client))
+            framework_agent = Agent(
+                model=model, output_type=NativeOutput(InvoiceProposal),
+                instructions=AGENT_INSTRUCTIONS, tools=list(self.tools.values()),
+                capabilities=[limits], retries={"tools": 0, "output": 1},
+                model_settings={"max_tokens": self.settings.max_output_tokens,
+                                "timeout": 60.0, "openai_store": False,
+                                "parallel_tool_calls": False},
+                # Override even process-wide tracing defaults. Local records
+                # supply activity without exporting invoice content.
+                name="invoice_extraction",
+            )
+            framework_agent.instrument = False
+            from invoice_app.resource_limits import MAX_DOCUMENT_SECONDS
+            async with asyncio.timeout(MAX_DOCUMENT_SECONDS + 60 * self.settings.max_model_calls):
+                result = await framework_agent.run(
+                    invoice_text, usage=framework_usage,
+                    usage_limits=UsageLimits(
+                        request_limit=self.settings.max_model_calls,
+                        tool_calls_limit=self.settings.max_tool_calls,
+                        output_tokens_limit=self.settings.max_output_tokens * self.settings.max_model_calls,
+                    ),
+                )
+            proposal = result.output
+            normalized = normalize_invoice_codes(proposal)
+            response_id = next((getattr(message, "provider_response_id", None)
+                                for message in reversed(result.all_messages())
+                                if getattr(message, "provider_response_id", None)), None)
+            return AgentRun(
+                proposal=normalized, response_id=response_id,
+                tool_calls=tuple(limits.records), raw_proposal=proposal,
+                validation_issues=tuple(validate_invoice_proposal(normalized)),
+                usage=dict(limits.usage),
+            )
+        finally:
+            # Usage limits can stop a run before the response hook executes.
+            limits.usage["input_tokens"] = max(limits.usage["input_tokens"], framework_usage.input_tokens)
+            limits.usage["output_tokens"] = max(limits.usage["output_tokens"], framework_usage.output_tokens)
+            if owned_client is not None:
+                await owned_client.close()
+
+    def extract(self, invoice_text: str) -> AgentRun:
+        """Return one typed proposal without changing inventory."""
+        from invoice_app.resource_limits import MAX_INVOICE_TEXT
+        limits = InvoiceRunLimits(self.settings, self._tool_cache)
+        try:
+            if not invoice_text.strip():
+                raise InvoiceAgentError("The invoice has no readable text to extract.")
+            if len(invoice_text) > MAX_INVOICE_TEXT:
+                raise InvoiceAgentError("Invoice text exceeds the request limit.")
+            if invoice_text != self._cached_invoice_text:
+                self._tool_cache.clear()
+                self._cached_invoice_text = invoice_text
+            return asyncio.run(self._extract(invoice_text, limits))
+        except Exception as cause:
+            error = cause if isinstance(cause, InvoiceAgentError) else InvoiceAgentError(
+                "Invoice extraction did not return a complete structured invoice proposal. "
+                "Review the configured limits, model and connection before retrying."
+            )
+            error.tool_calls = tuple(limits.records)
+            error.usage = dict(limits.usage)
+            if error is cause:
+                raise
+            raise error from cause
 
     def extract_file(self, file_path: str) -> AgentRun:
-        """Read a local invoice, then pass only its extracted text to the model."""
-
-        reading = read_invoice(file_path)
-        return self.extract(reading.text)
+        return self.extract(read_invoice(file_path).text)
 
 
 def _positive_int_from_env(name: str, default: int) -> int:
@@ -408,50 +421,10 @@ def _utc_timestamp() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
-def _parse_arguments(arguments: str) -> dict[str, Any]:
-    from invoice_app.resource_limits import MAX_TOOL_ARGUMENT_CHARS
-    if not isinstance(arguments, str) or len(arguments) > MAX_TOOL_ARGUMENT_CHARS:
-        raise InvoiceAgentError("Tool arguments exceed the request limit.")
-    try:
-        parsed = json.loads(arguments or "{}")
-    except (json.JSONDecodeError, RecursionError) as error:
-        raise InvoiceAgentError("The model returned invalid tool arguments.") from error
-    if not isinstance(parsed, dict):
-        raise InvoiceAgentError("Tool arguments must be a JSON object.")
-    return parsed
-
-
-def _model_to_dict(value: Any) -> dict[str, Any]:
-    if hasattr(value, "model_dump"):
-        data = value.model_dump(exclude_none=True)
-    elif hasattr(value, "to_dict"):
-        data = value.to_dict()
-    elif isinstance(value, dict):
-        data = value
-    else:
-        raise InvoiceAgentError("The OpenAI response contained an unsupported output item.")
-    if data.get("type") == "function_call":
-        return {
-            key: data[key]
-            for key in ("type", "call_id", "name", "arguments")
-            if key in data
-        }
-    return data
-
-
-def _tool_result_text(result: Any, max_chars: int) -> str:
-    if isinstance(result, str):
-        text = result
-    else:
-        text = json.dumps(result, ensure_ascii=False, default=str)
-    if len(text) > max_chars:
-        raise InvoiceAgentError("Tool output exceeds the resource limit.")
-    return text
-
-
 def build_invoice_agent(
-    path: str | Path, reading: InvoiceReading, *, client: Any | None = None,
+    path: str | Path, reading: InvoiceReading, *, client: AsyncOpenAI | None = None,
     settings: AgentSettings | None = None, rag_settings: RagSettings | None = None,
+    model: Model | None = None,
 ) -> OpenAIInvoiceAgent:
     """Build one invoice's extraction agent, without any SQL or write tools."""
 
@@ -467,4 +440,4 @@ def build_invoice_agent(
         raise InvoiceAgentError(f"Supplier-context configuration is invalid: {error}") from error
     if advisory.enabled:
         tools.append(create_rag_context_tool(RagClient(advisory)))
-    return OpenAIInvoiceAgent(client=client, settings=settings, tools=tuple(tools))
+    return OpenAIInvoiceAgent(client=client, settings=settings, tools=tuple(tools), model=model)

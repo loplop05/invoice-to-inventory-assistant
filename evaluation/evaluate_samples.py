@@ -167,21 +167,21 @@ def _set_eligibility(record: dict) -> None:
 
 def evaluate_invoice(
     answer: dict, path: Path, *, check_catalog: bool = False,
-    database_settings: DatabaseSettings | None = None, client=None,
+    database_settings: DatabaseSettings | None = None, client=None, model=None,
     settings: AgentSettings | None = None, rag_settings: RagSettings | None = None,
 ) -> dict:
     """Use the same invoice-bound composition as the workbench, never posting."""
     proposal = raw_proposal = None
     validation_issues, tool_calls, capabilities = [], [], []
     usage = None
-    response_id = error = error_category = model = None
+    response_id = error = error_category = configured_model = None
     ocr = {}
     try:
         reading = read_invoice(path)
         ocr = _ocr_coverage(answer, reading)
-        agent = build_invoice_agent(path, reading, client=client, settings=settings, rag_settings=rag_settings)
+        agent = build_invoice_agent(path, reading, client=client, model=model, settings=settings, rag_settings=rag_settings)
         capabilities = list(agent.tools)
-        model = agent.settings.model
+        configured_model = agent.settings.model
         run = agent.extract(reading.text)
         proposal, raw_proposal = run.proposal, run.raw_proposal
         validation_issues = list(run.validation_issues)
@@ -197,7 +197,7 @@ def evaluate_invoice(
             error_category += f" (HTTP {status_code})"
 
     record = {
-        "file": answer["file"], "ocr": ocr, "model": model,
+        "file": answer["file"], "ocr": ocr, "model": configured_model,
         "configured_tools": capabilities, "rag_enabled": "retrieve_supplier_context" in capabilities,
         "error": error, "error_category": error_category, "response_id": response_id,
         "tool_calls": [asdict(call) for call in tool_calls], "usage": usage,
@@ -221,7 +221,7 @@ def _aggregate(records: list[dict]) -> dict:
     measured_usage = [record["usage"] for record in records if record.get("usage")]
     usage = {
         name: sum(item.get(name, 0) for item in measured_usage)
-        for name in ("model_calls", "model_retries", "tool_rounds", "tool_requests", "tool_executions", "tool_cache_hits")
+        for name in ("model_calls", "model_retries", "tool_rounds", "tool_requests", "tool_executions", "tool_cache_hits", "input_tokens", "output_tokens")
     } if measured_usage else None
     catalog_calls = [call for record in records for call in (record.get("catalog") or {}).get("lookup_calls", [])]
     return {

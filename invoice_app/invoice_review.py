@@ -5,11 +5,14 @@ bounded events and invoice-bound extraction client. It never resumes approval.
 """
 
 from contextlib import nullcontext
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 import re
 from uuid import uuid4
+
+from pydantic import StrictInt
+from pydantic_ai import Tool
 
 from invoice_app.access import AccessDenied, require_permission
 from invoice_app.document_reader import DocumentReadError, InvoiceReading, read_invoice
@@ -170,16 +173,17 @@ def extract_draft(draft: ReviewState) -> AgentRun:
         draft.extraction_agent = build_invoice_agent(draft.stored_path, draft.reading)
         tool = draft.extraction_agent.tools.get("read_invoice_text")
         if tool is not None and draft.draft_id:
-            def read_page(arguments):
-                # Validate narrow arguments before reserving the durable page budget.
-                if set(arguments) != {"page_number"}:
-                    raise DraftError("OCR accepts only a page number.")
+            def read_page(page_number: StrictInt):
+                # The framework validates typed arguments before reserving OCR.
                 draft.draft_version = reserve_ocr_retry(
-                    draft.draft_id, draft.draft_version, arguments["page_number"],
+                    draft.draft_id, draft.draft_version, page_number,
                     settings=review_source(draft),
                 )
-                return tool.handler(arguments)
-            draft.extraction_agent.tools["read_invoice_text"] = replace(tool, handler=read_page)
+                return tool.function(page_number=page_number)
+            draft.extraction_agent.tools["read_invoice_text"] = Tool(
+                read_page, name=tool.name, description=tool.description,
+                takes_ctx=False, strict=True, sequential=True, max_retries=0,
+            )
     try:
         return draft.extraction_agent.extract(draft.reading.text)
     except InvoiceAgentError as error:

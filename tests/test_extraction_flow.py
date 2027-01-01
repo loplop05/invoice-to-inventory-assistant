@@ -11,7 +11,7 @@ from invoice_app.invoice_agent import AgentSettings, InvoiceAgentError
 from invoice_app import invoice_review as review
 from invoice_app.rag_client import RagAnswer, RagClientError, RagSettings, create_rag_context_tool
 from tests.helpers import OfflineTestCase, field, proposal, reading
-from tests.test_agent import response, tool_call
+from tests.test_agent import response, tool_call, fake_model
 
 
 SETTINGS = AgentSettings(model="offline-fake")
@@ -29,23 +29,23 @@ def review_state(**changes):
 
 class CompositionTests(OfflineTestCase):
     def make_agent(self, client, *, scanned=False, advisory=RAG_OFF):
-        return build_invoice_agent("fictional.pdf", reading(scanned=scanned), client=client,
+        return build_invoice_agent("fictional.pdf", reading(scanned=scanned), model=client,
                                    settings=SETTINGS, rag_settings=advisory)
 
     def test_digital_extraction_needs_one_call_and_exposes_no_sql_tools(self):
-        client = Mock()
-        client.responses.parse.return_value = response(draft=proposal())
+        client = fake_model()
+        client.reply.return_value = response(draft=proposal())
         with patch("invoice_app.rag_client.create_rag_context_tool") as rag:
             agent = self.make_agent(client)
         self.assertEqual(agent.tools, {})
         rag.assert_not_called()
         run = agent.extract("Fictional evidence")
         self.assertEqual(run.usage["model_calls"], 1)
-        self.assertEqual(client.responses.parse.call_args.kwargs["tools"], [])
+        self.assertEqual(client.reply.call_args.kwargs["info"].function_tools, [])
 
     def test_scanned_retry_is_the_only_default_capability(self):
-        client = Mock()
-        client.responses.parse.side_effect = [
+        client = fake_model()
+        client.reply.side_effect = [
             response(calls=[tool_call("read_invoice_text", '{"page_number":1}')]),
             response(draft=proposal()),
         ]
@@ -57,8 +57,8 @@ class CompositionTests(OfflineTestCase):
         self.assertEqual(run.tool_calls[0].result["text"], "alternate text")
 
     def test_deliberately_enabled_advisory_returns_genuine_outcome(self):
-        client = Mock()
-        client.responses.parse.side_effect = [
+        client = fake_model()
+        client.reply.side_effect = [
             response(calls=[tool_call("retrieve_supplier_context", '{"question":"Supplier layout?"}')]),
             response(draft=proposal()),
         ]
@@ -73,8 +73,8 @@ class CompositionTests(OfflineTestCase):
         self.assertEqual(run.validation_issues, ())
 
     def test_advisory_failure_does_not_invent_context_or_block_valid_extraction(self):
-        client = Mock()
-        client.responses.parse.side_effect = [
+        client = fake_model()
+        client.reply.side_effect = [
             response(calls=[tool_call("retrieve_supplier_context", '{"question":"Supplier layout?"}')]),
             response(draft=proposal()),
         ]
@@ -90,13 +90,13 @@ class CompositionTests(OfflineTestCase):
                 build_invoice_agent("fictional.pdf", reading(), client=Mock(), settings=SETTINGS)
 
     def test_workbench_reuses_the_shared_invoice_agent_and_ocr_cache(self):
-        client = Mock()
-        client.responses.parse.side_effect = [
+        client = fake_model()
+        client.reply.side_effect = [
             response(calls=[tool_call("read_invoice_text", '{"page_number":1}')]), response(draft=proposal()),
             response(calls=[tool_call("read_invoice_text", '{"page_number":1}')]), response(draft=proposal()),
         ]
         builder = Mock(side_effect=lambda path, source: build_invoice_agent(
-            path, source, client=client, settings=SETTINGS, rag_settings=RAG_OFF,
+            path, source, model=client, settings=SETTINGS, rag_settings=RAG_OFF,
         ))
         self.enterContext(patch.object(review, "build_invoice_agent", builder))
         draft = review_state(reading=reading(scanned=True))
@@ -108,8 +108,8 @@ class CompositionTests(OfflineTestCase):
         self.assertTrue(second.tool_calls[0].cached)
 
     def test_workbench_retains_failed_run_tool_outcomes_and_usage(self):
-        client = Mock()
-        client.responses.parse.side_effect = [
+        client = fake_model()
+        client.reply.side_effect = [
             response(calls=[tool_call("read_invoice_text", '{"page_number":1}')]),
             response(calls=[tool_call("read_invoice_text", '{"page_number":1}')]),
         ]
@@ -136,34 +136,34 @@ class NarrowToolTests(OfflineTestCase):
                     for _ in range(2):
                         if failure:
                             with self.assertRaisesRegex(DocumentReadError, "fake failure"):
-                                tool.handler({"page_number": 1})
+                                tool.function(page_number=1)
                         else:
-                            self.assertEqual(tool.handler({"page_number": 1})["text"], "alternate")
+                            self.assertEqual(tool.function(page_number=1)["text"], "alternate")
                     retry.assert_called_once()
 
     def test_ocr_rejects_paths_bad_types_unknown_fields_and_native_pages(self):
         tool = create_ocr_retry_tool("fictional.pdf", reading(scanned=True))
         for arguments in ({"page_number": 0}, {"page_number": 2}, {"page_number": True},
                           {"page_number": "1"}, {"page_number": 1.0}, {"page_number": 1, "path": "other.pdf"}):
-            with self.subTest(arguments=arguments), self.assertRaises(ValueError):
-                tool.handler(arguments)
+            with self.subTest(arguments=arguments), self.assertRaises((ValueError, TypeError)):
+                tool.function(**arguments)
         with self.assertRaisesRegex(ValueError, "only for scanned pages"):
-            create_ocr_retry_tool("fictional.pdf", reading()).handler({"page_number": 1})
+            create_ocr_retry_tool("fictional.pdf", reading()).function(page_number=1)
 
     def test_ocr_can_retry_different_scanned_pages_once_each(self):
         source = InvoiceReading(pages=[PageReading(i, "Tesseract OCR", "primary") for i in (1, 2)])
         tool = create_ocr_retry_tool("fictional.pdf", source)
         with patch("invoice_app.document_tools.read_invoice_page", side_effect=lambda path, number, **kwargs: PageReading(number, "Tesseract OCR", str(number))) as retry:
             for number in (1, 2, 1, 2):
-                self.assertEqual(tool.handler({"page_number": number})["text"], str(number))
+                self.assertEqual(tool.function(page_number=number)["text"], str(number))
             self.assertEqual(retry.call_count, 2)
 
     def test_advisory_arguments_do_not_allow_other_capabilities(self):
         client = Mock()
         tool = create_rag_context_tool(client)
         for arguments in ({"question": 1}, {"question": "layout?", "sql": "SELECT"}, {"question": " "}, {}):
-            with self.subTest(arguments=arguments), self.assertRaises(ValueError):
-                tool.handler(arguments)
+            with self.subTest(arguments=arguments), self.assertRaises((ValueError, TypeError)):
+                tool.function(**arguments)
         client.ask.assert_not_called()
 
 

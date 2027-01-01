@@ -1,5 +1,6 @@
 """Exercise evaluation with fictional text, fake models, and mock source checks."""
 
+from pydantic_ai.exceptions import ModelAPIError
 from contextlib import redirect_stdout
 from io import StringIO
 import json
@@ -12,7 +13,7 @@ from invoice_app.invoice_agent import build_invoice_agent
 from invoice_app.invoice_models import CatalogCheck, ProductMatch
 from invoice_app.document_reader import PageReading
 from tests.helpers import OfflineTestCase, field, proposal, reading
-from tests.test_agent import response, tool_call
+from tests.test_agent import response, tool_call, fake_model
 from tests.test_extraction_flow import SETTINGS, RAG_OFF
 
 
@@ -37,11 +38,11 @@ class EvaluationTests(OfflineTestCase):
         self.catalog = self.enterContext(patch("evaluation.evaluate_samples.check_invoice_catalog", return_value=catalog()))
 
     def evaluate(self, responses, *, check_catalog=False, expected=None):
-        client = Mock()
-        client.responses.parse.side_effect = responses
+        client = fake_model()
+        client.reply.side_effect = responses
         record = evaluation.evaluate_invoice(
             expected or answer(), Path("fictional.pdf"), check_catalog=check_catalog,
-            client=client, settings=SETTINGS, rag_settings=RAG_OFF,
+            model=client, settings=SETTINGS, rag_settings=RAG_OFF,
         )
         return record, client
 
@@ -51,13 +52,13 @@ class EvaluationTests(OfflineTestCase):
             "invoice_app.document_tools.read_invoice_page", return_value=PageReading(1, "Tesseract OCR", "alternate"),
         ) as retry:
             record, client = self.evaluate([
-                RuntimeError("temporary"), response(calls=[tool_call("read_invoice_text", '{"page_number":1}')]),
+                ModelAPIError("offline-fake", "temporary"), response(calls=[tool_call("read_invoice_text", '{"page_number":1}')]),
                 response(draft=proposal()),
             ])
         builder.assert_called_once()
         retry.assert_called_once()
         self.assertEqual(record["configured_tools"], ["read_invoice_text"])
-        self.assertEqual(record["usage"]["model_calls"], client.responses.parse.call_count)
+        self.assertEqual(record["usage"]["model_calls"], client.reply.call_count)
         self.assertEqual(record["usage"]["model_retries"], 1)
         self.assertEqual(record["tool_calls"][0]["result"]["text"], "alternate")
         self.assertIsNotNone(record["tool_calls"][0]["started_at"])

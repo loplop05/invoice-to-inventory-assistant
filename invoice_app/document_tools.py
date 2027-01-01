@@ -5,8 +5,10 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
+from pydantic import StrictInt
+from pydantic_ai import Tool
+
 from invoice_app.document_reader import InvoiceReading, read_invoice_page
-from invoice_app.invoice_agent import AgentTool
 
 
 RETRY_DPI = 450
@@ -16,17 +18,16 @@ RETRY_PSM = 6
 def create_ocr_retry_tool(
     file_path: str | Path,
     reading: InvoiceReading,
-) -> AgentTool:
+) -> Tool:
     """Allow one alternate OCR pass per scanned page, with no model-chosen path."""
 
     saved_file = Path(file_path)
     retries: dict[int, dict[str, Any]] = {}
     failures: dict[int, Exception] = {}
 
-    def retry(arguments: dict[str, Any]) -> dict[str, Any]:
-        if set(arguments) != {"page_number"} or type(arguments["page_number"]) is not int:
+    def retry(page_number: StrictInt) -> dict[str, Any]:
+        if type(page_number) is not int:
             raise ValueError("OCR retry requires only an integer page_number.")
-        page_number = arguments["page_number"]
         if page_number < 1 or page_number > len(reading.pages):
             raise ValueError("The requested page is outside this invoice.")
         if reading.pages[page_number - 1].method != "Tesseract OCR":
@@ -51,18 +52,13 @@ def create_ocr_retry_tool(
             }
         return retries[page_number]
 
-    return AgentTool(
+    return Tool(
+        retry,
         name="read_invoice_text",
         description=(
             "Read one scanned page a second time at higher local OCR resolution "
             "when a required character or product description is unclear. "
             "Only one extra OCR reading is available per page."
         ),
-        parameters={
-            "type": "object",
-            "properties": {"page_number": {"type": "integer"}},
-            "required": ["page_number"],
-            "additionalProperties": False,
-        },
-        handler=retry,
+        takes_ctx=False, strict=True, sequential=True, max_retries=0,
     )
