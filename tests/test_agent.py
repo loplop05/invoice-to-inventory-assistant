@@ -93,6 +93,28 @@ class AgentTests(OfflineTestCase):
         self.assertEqual(parse.call_count, 2)
         handler.assert_called_once()
 
+    def test_last_response_requests_proposal_without_another_tool_round(self):
+        for rounds, model_calls in ((1, 10), (2, 2)):
+            with self.subTest(rounds=rounds, model_calls=model_calls):
+                handler = Mock(return_value={"text": "corroborating reading"})
+                agent, parse = self.make_agent([
+                    response(calls=[tool_call()]), response(draft=proposal()),
+                ], tools=(self.lookup(handler),), rounds=rounds, model_calls=model_calls)
+                run = agent.extract("Fictional invoice")
+                self.assertEqual(run.validation_issues, ())
+                self.assertNotIn("tool_choice", parse.call_args_list[0].kwargs)
+                self.assertEqual(parse.call_args_list[1].kwargs["tool_choice"], "none")
+                self.assertEqual(parse.call_count, 2)
+                handler.assert_called_once()
+
+    def test_single_request_budget_requests_structured_output_immediately(self):
+        handler = Mock()
+        agent, parse = self.make_agent([response(draft=proposal())],
+            tools=(self.lookup(handler),), model_calls=1)
+        self.assertEqual(agent.extract("Fictional invoice").usage["model_calls"], 1)
+        self.assertEqual(parse.call_args.kwargs["tool_choice"], "none")
+        handler.assert_not_called()
+
     def test_unknown_tool_and_malformed_arguments_never_reach_handler(self):
         for call in [tool_call(name="raw_sql"), tool_call(arguments="[]"), tool_call(arguments="{")]:
             with self.subTest(name=call.name, arguments=call.arguments):

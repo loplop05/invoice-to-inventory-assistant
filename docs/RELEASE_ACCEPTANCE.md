@@ -1,8 +1,97 @@
-# Release acceptance after 29ff0ab
+# Release acceptance
 
-These are prepared operator commands, **not executed SQL verification**. No database
-was connected or migrated during stabilization. Release remains **NO-GO** until
-the applicable acceptance and operational gates pass.
+## Final integration results (2027-01-01)
+
+**Decision: NO-GO.** The SQL and deterministic workflow acceptance below passed,
+but the approved live AI run did not produce a proposal. Ammar declined another
+paid call. A complete successful upload/extraction/review/posting run remains
+unverified. No existing inventory database was modified and `.env` is unchanged.
+
+| Component | Actual result |
+| --- | --- |
+| Python and packages | PASS: existing `tmp\phase1-venv`, CPython 3.11.8; Streamlit 1.52.2, PyMuPDF 1.28.2, pyodbc 5.1.0, OpenAI 2.54.0, Pydantic 2.14.1, python-dotenv 1.2.2, Pillow 12.3.0; direct imports and `pip check` passed. No new Python dependency. |
+| OCR | Installed Tesseract 5.4.0.20240606 from the official UB-Mannheim winget package. `eng`/`osd` are present. The original Skyline scan was readable at 300 and 350 DPI; the live agent also requested its one extra reading. Description spacing and a missing OCR header word still prevent independent source corroboration of that scan. Readable OCR is not successful extraction or posting. |
+| Existing SQL configuration | `localhost\SQLEXPRESS` is unavailable on this computer. The running default instance is `localhost`; no `InvoiceInventoryAssistant` database is visible there. Existing configuration/data were preserved. This is not proof about an unavailable instance elsewhere. |
+| Isolated SQL | PASS: created only `InvoiceAgent_Acceptance_20270101` using Windows authentication, encrypted connection configuration and an explicit local self-signed development certificate exception. The current Windows identity has sysadmin rights; least-privilege runtime and trusted certificates remain unverified. |
+| Initialization/migration | PASS after fixing nested transaction handling: initialize a fresh schema; remove only the two empty version-4 tables in this disposable database to form the inspected baseline 3; apply the real migration 004 and version marker; reconnect at version 4; rerun migrate as a no-op. No populated legacy database upgrade is claimed. |
+| Schema/constraints | PASS: nine app tables, InternalSkuSequence, required index keys/filtered uniqueness, non-null supplier mapping provenance, 12 enabled/trusted FKs, 14 enabled/trusted CHECKs, and `DBCC CHECKCONSTRAINTS`. |
+| Streamlit | PASS: health and root HTTP 200 on owned loopback port 8502. The pre-existing app on 8501 was left untouched. AppTest exercised upload bytes, review, catalog results, explicit choices/approval, results, inventory and history using real services. Native Firefox automation was policy-blocked; no real browser click/upload acceptance is claimed. |
+| OpenAI | Key presence and configured `gpt-4o-mini` verified without exposing credentials. Exactly two authorized Responses requests ran on the Skyline fictional scan; the second requested another tool round, so the run was quarantined with no proposal or stock changes. A last-response `tool_choice=none` fix passes offline checks only. No further paid call is authorized. |
+| Successful posting | PASS with explicitly labeled independent known-answer fixtures, not live model output: new-process review recovery, UI approval, three products, exact Decimal quantities/costs, two supplier mappings with provenance, posted lines, processed source file and one AgentRun. |
+| Duplicates/costs | PASS: two concurrent approvals of one supplier/invoice pair produced exactly one Processed and one linked Duplicate, with one quantity increment. No extra products or duplicate lines. Purchase cost changed from 0.1000 to 0.2500 on the seeded product; its selling price remained 1.0000. Duplicate logging is the linked Invoices status record, not a required ProcessingIssues row. |
+| Quarantine/rollback | PASS: unreadable bytes and an ambiguous-date UI review were quarantined with no stock changes; invalid approval was disabled. A real second-line SQL trigger rolled back provisional product/mapping creation. A second fault on existing products confirmed the exact trigger error and rolled back earlier stock writes, invoice and line changes. Temporary trigger removed. |
+| Recovery | PASS: PendingReview evidence/choices restored in a new Python process without OCR/API. Ended a separate process at two genuine SQL-commit/pre-file-history boundaries; another process reconciled both twice. One matching source file and one AgentRun per invoice, no repeated stock write. Lost commit acknowledgements and arbitrary crash/concurrency combinations remain unverified. |
+| Focused checks | 51 distinct offline checks passed: 19 agent, 25 validation, seven schema-command checks. Syntax and `git diff --check` passed. No full suite or ten-invoice model evaluation was run. |
+
+Problems fixed are confined to `invoice_app/database.py` (do not nest an existing
+pyodbc transaction during schema setup), `invoice_app/invoice_agent.py` (request a
+proposal on the last allowed response), and `invoice_app/source_validation.py`
+(approved support for existing fictional sample labels). Quantity, money, source
+row coverage, totals, duplicate checks and reviewer approval remain enforced.
+Unknown headers/footers, extra rows, wrong totals and OCR disagreement still block.
+
+The initial integration harness assumed a Python `pytesseract` wrapper was needed;
+the app correctly uses the Tesseract executable and no wrapper was added. AppTest
+needs its upload manager and uploader state supplied explicitly because it has no
+public upload setter. The duplicate check initially expected an issue row, then
+was corrected to check the actual linked Duplicate invoice record. The concurrent
+posting was inspected after that harness correction, not executed again. DBCC
+returns no result set when no violation exists; the harness handles that case.
+These harness corrections are not application fixes or hidden passing tests.
+
+The retained isolated database contains three products at 96/40/20 units and
+0.2500/1.2500/0.6000 JOD, two Processed invoices, one Duplicate and four Quarantined
+invoices. All seven terminal drafts have files and one AgentRun each. SKUs are
+`NEW-000003` through `NEW-000005`; deliberate rolled-back sequence consumption
+explains the gaps. No acceptance trigger remains. Only fictional files were used;
+local test scripts/results are retained under ignored `tmp/final_*`.
+
+## Exact startup for this computer and isolated database
+
+Run from the repository root in a new PowerShell terminal. These overrides leave
+the existing `.env` intact and select only the retained fictional acceptance
+database. They do not initialize or migrate a database. The certificate bypass is
+an explicit local development exception, not a production setup. Starting the
+server makes no OpenAI call; clicking extraction/retry can incur a charge.
+
+```powershell
+$env:PATH = "C:\Program Files\Tesseract-OCR;$env:PATH"
+$env:SQL_SERVER = 'localhost'
+$env:SQL_DATABASE = 'InvoiceAgent_Acceptance_20270101'
+$env:SQL_DRIVER = 'ODBC Driver 18 for SQL Server'
+$env:SQL_AUTH = 'windows'
+$env:SQL_ENCRYPT = 'yes'
+$env:SQL_TRUST_SERVER_CERTIFICATE = 'yes'
+$env:APP_ENV = 'development'
+$env:APP_DEPLOYMENT = 'local'
+$env:APP_LOCAL_PERMISSIONS = 'read,review,post'
+$env:RAG_ENABLED = 'false'
+$env:OPENAI_MAX_MODEL_CALLS = '2'
+$env:OPENAI_MAX_TOOL_ROUNDS = '1'
+.\tmp\phase1-venv\Scripts\python.exe -m streamlit run app.py --server.address 127.0.0.1 --server.port 8502 --server.headless true --browser.gatherUsageStats false
+```
+
+Open **http://127.0.0.1:8502**. Stop with Ctrl+C. The acceptance server started by
+the integration work is stopped at handoff; the app already on 8501 is untouched.
+The original digital `sample_invoices\invoice_01_northstar_office_supply.pdf`
+passes independent known-answer source checks after the layout fix, but its live
+extraction has not been run during this integration. Do not describe it as a
+verified live AI success. The Skyline scan is still conservatively blocked by
+independent OCR discrepancies. Reusing a previously processed invoice records a
+duplicate rather than adding stock again.
+
+Release still needs a separately authorized successful live AI extraction through
+posting and browser acceptance. Production/shared operation also needs trusted
+SQL certificates, least-privilege runtime, trusted shared identity/ingress, and
+retention/backup/restore ownership. Public-RAG remains disabled. No deployment,
+publication, existing inventory upgrade or new architecture phase occurred.
+
+## Earlier stabilization preparation (historical)
+
+The following commands were prepared, not executed, during stabilization. The
+integration evidence above supersedes their previous blanket unverified status.
+They remain examples for separately authorized isolated targets; do not run them
+against the already initialized acceptance database or existing inventory.
 
 ## Isolated database preparation
 

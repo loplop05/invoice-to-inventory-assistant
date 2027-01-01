@@ -92,6 +92,28 @@ class SourceValidationTests(OfflineTestCase):
     def test_supported_source_and_corroboration(self):
         self.assertEqual(validate_source_reading(proposal(), reading(), reading()), [])
 
+    def sample_layout(self):
+        return SOURCE_TEXT.replace("PEN-1", "Bill To: Sample Inventory Store Currency: JOD\n"
+            "Supplier Code Product Description Qty Unit Price Line Total\nPEN-1", 1).replace(
+            "Subtotal 0.30", "Subtotal (JOD): 0.30").replace("Tax 0.02", "Tax (JOD): 0.02").replace(
+            "Total 0.32", "Total Due (JOD): 0.32") + (
+            "\nPayment terms: 30 days from invoice date.\nSAMPLE - FICTIONAL DATA - NOT FOR PAYMENT")
+
+    def test_existing_fictional_sample_layout_checks_both_readings(self):
+        source = reading(self.sample_layout())
+        self.assertEqual(validate_source_reading(proposal(), source, source), [])
+
+    def test_sample_labels_do_not_hide_extra_rows_or_wrong_totals(self):
+        for text in (
+            self.sample_layout().replace("Subtotal (JOD)", "INK-2 Black Ink 2 1.00 2.00\nSubtotal (JOD)"),
+            self.sample_layout().replace("Total Due (JOD): 0.32", "Total Due (JOD): 0.50"),
+            self.sample_layout() + "\nINK-2 Black Ink 2 1.00 2.00",
+            self.sample_layout().replace("PEN-1 Blue Pen", "Bill To: Fake Currency: JOD\nPEN-1 Blue Pen"),
+            self.sample_layout().replace("Payment terms: 30 days from invoice date.", "Payment terms: discount 2.00"),
+        ):
+            with self.subTest(text=text):
+                self.assertTrue(validate_source_reading(proposal(), reading(text)))
+
     def test_ambiguous_and_conflicting_printed_dates(self):
         for printed, expected in [
             ("05/11/2026", "ambiguous"), ("2026/11/05", "does not agree"),

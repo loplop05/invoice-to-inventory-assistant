@@ -31,7 +31,7 @@ ROW_NUMBERS = re.compile(
 )
 TOTAL_LABEL = re.compile(r"^(subtotal|tax|vat|(?:grand\s+)?total)\b", re.IGNORECASE)
 PRINTED_TOTAL = re.compile(
-    r"^(subtotal|tax|vat|(?:grand\s+)?total)(?:\s*\(\d+(?:\.\d+)?%\))?"
+    r"^(subtotal|tax|vat|(?:grand\s+)?total(?:\s+due)?)(?:\s*\((?:\d+(?:\.\d+)?%|JOD)\))?"
     r"\s*:?\s*(?:JOD\s+)?(\d+(?:\.\d+)?)(?:\s+JOD)?\s*$", re.IGNORECASE
 )
 
@@ -99,7 +99,7 @@ def _row_description(row: str, supplier_sku: str, barcode: str) -> str | None:
 
 def _table_header(text: str) -> bool:
     return re.fullmatch(
-        r"(?:(?:item code|code barcode|supplier sku|sku|code|barcode) )?"
+        r"(?:(?:item code|code barcode|supplier sku|supplier code|sku|code|barcode) )?"
         r"(?:description|product description|product name|item description) "
         r"(?:qty|quantity) (?:unit cost|unit price|unit purchase cost) (?:line total|amount|total)",
         _words(text),
@@ -127,8 +127,10 @@ def _source_table(reading: InvoiceReading) -> tuple[list[SourceRow], dict[str, D
     totals: dict[str, Decimal] = {}
     issues: list[str] = []
     ended = False
+    header_seen = False
     for row in lines[start:]:
         if _table_header(row.text) and not ended:
+            header_seen = True
             continue
         if re.fullmatch(r"Page\s+\d+(?:\s+of\s+\d+)?", row.text, re.IGNORECASE):
             continue
@@ -139,15 +141,23 @@ def _source_table(reading: InvoiceReading) -> tuple[list[SourceRow], dict[str, D
                 issues.append(f"printed total layout is unsupported on page {row.page}: {row.text}")
                 continue
             label = match[1].casefold()
-            label = "tax" if label == "vat" else "total" if label.endswith("total") and label != "subtotal" else label
+            label = "tax" if label == "vat" else "total" if label in {"total", "total due", "grand total", "grand total due"} else label
             if label in totals:
                 issues.append(f"printed {label} is repeated; source totals are unsupported.")
             totals[label] = Decimal(match[2])
             continue
         if not rows and not ended and re.fullmatch(r"Currency:\s*JOD", row.text, re.IGNORECASE):
             continue
+        if not rows and not ended and not header_seen and re.fullmatch(
+            r"Bill To:\s+\S.*?\s+Currency:\s*JOD", row.text, re.IGNORECASE,
+        ):
+            continue
         if ended:
             if re.fullmatch(r"Thank you[.!]?", row.text, re.IGNORECASE):
+                continue
+            if re.fullmatch(r"Payment terms:\s*\d+ days from invoice date\.", row.text, re.IGNORECASE):
+                continue
+            if row.text.casefold() == "sample - fictional data - not for payment":
                 continue
             issues.append(f"source footer/row layout is unsupported on page {row.page}: {row.text}")
             continue

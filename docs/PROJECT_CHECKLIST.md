@@ -21,7 +21,21 @@ Use this as the single progress list. Finish one unchecked item at a time and up
 - [x] Use source checks instead of a numeric model-confidence posting cutoff; all six wrong fields in the saved evaluation reported 0.95–1.0 confidence.
 - [x] Retry a failed OpenAI extraction call once before quarantine, and allow a later valid upload after an earlier quarantined copy.
 
-## Release stabilization after 29ff0ab (2027-01-01)
+## Final integration acceptance (2027-01-01)
+
+- [x] Verify pinned Python/dependencies/imports and `pip check`; install Tesseract with English data and read the Skyline scan. Verify OpenAI key presence/model without displaying credentials; leave Public-RAG disabled.
+- [x] Inspect the actual SQL installation read-only: default `localhost` instance, configured SQLEXPRESS unavailable, no existing inventory database visible there. Preserve existing inventory and `.env`.
+- [x] Create isolated `InvoiceAgent_Acceptance_20270101`; fix nested schema transaction; verify fresh setup, actual migration 004 from baseline 3, persistent version marker and no-op migrate. Verify nine tables, sequence, index keys/filters, trusted constraints and DBCC.
+- [x] Start Streamlit on loopback port 8502; health/root HTTP 200. Preserve the pre-existing port-8501 app.
+- [x] Run the authorized two-request scanned-invoice extraction through real upload-manager bytes and app extraction action in AppTest. It failed at the tool-round limit and quarantined safely. Record this as a failed live acceptance, not a successful extraction.
+- [x] Fix the last permitted API response to request a proposal rather than another tool round; add approved narrow support for existing sample labels. Pass 51 focused offline checks (19 agent; 25 validation; 7 schema commands), syntax and diff checks. No further paid call after Ammar declined it.
+- [x] Use explicitly labeled known-answer fixtures for real SQL/UI recovery, explicit approval, product creation/mapping, exact stock/cost updates, history and file movement. Never describe fixture proposals as live AI extraction.
+- [x] Verify two concurrent duplicate approvals post once; verify late SQL trigger rollback, unchanged selling prices, unreadable/ambiguous-date quarantine, new-process PendingReview recovery, and twice-repeated post-commit file/history reconciliation. Remove the temporary SQL trigger.
+- [x] Record actual results and exact isolated launch commands in `RELEASE_ACCEPTANCE.md`, README and handoff. Retain isolated fictional evidence; do not upgrade existing inventory.
+- [ ] Obtain new approval for a small successful live extraction-to-posting acceptance. The two-request Skyline run failed; no further paid calls are authorized. OCR source discrepancies still block that scan.
+- [ ] Complete browser acceptance (Windows browser policy blocked automation), trusted SQL transport/runtime permissions and inherited operational release gates. **Final decision: NO-GO.**
+
+## Release stabilization after 29ff0ab (2027-01-01; historical)
 
 - [x] Keep the existing UI and pinned Streamlit 1.52.2; replace unsupported tab callback/`.open` usage, remove eight dataframe `alt` arguments, and fix the directly discovered unsupported title `icon` argument without changing the visible icon.
 - [x] Pass guarded offline AppTest startup/review/result smoke across three tabs and all eight dataframe sites; pass separate loopback health/root HTTP 200 startup and stop the owned server. No SQL, OCR, OpenAI or full suite.
@@ -173,6 +187,6 @@ Use this as the single progress list. Finish one unchecked item at a time and up
 
 ## Current gaps
 
-All six refactor phases are implemented; the final Phase 6 record above supersedes earlier phase-readiness notes. Full-invoice source/reviewer checks and unfamiliar-layout blocking remain. Review snapshots and terminal file/history recovery are durable; active clients and activity remain transient. Phase 6's 106 distinct focused offline checks and fake operation counts do not establish real SQL behavior, OCR accuracy, external API completion or a working live UI. Migration 004 and the version marker are unapplied. The isolated SQL/UI and shared identity/ingress/retention/backup gates listed above remain release blockers. Earlier action-tool and session-only draft milestones are historical and superseded.
+All six refactor phases are implemented. Final integration verified migration 004 and the version marker only in `InvoiceAgent_Acceptance_20270101`, plus real SQL posting/duplicates/rollback/quarantine and cross-process draft/file/history recovery with known-answer fixtures. The live two-request Skyline extraction failed safely; no further paid calls are authorized. A successful live extraction-to-posting run, actual browser interaction, least-privilege runtime/trusted transport and the inherited operational gates remain unverified. See the final integration section above and `RELEASE_ACCEPTANCE.md`; older unchecked SQL milestones and action-tool/session-only notes are historical.
 
-The workbench requires explicit approval before inventory posting. Catalog choices are saved durably and rechecked in the posting transaction; products are created only for explicit reviewer intent. Saved reviews restore without another extraction, and terminal SQL outcomes control file/history recovery. Session state holds presentation and transient activity, not lifecycle authority. There is no separate activity-feed service. Live UI and isolated SQL verification remain unchecked; see `PHASE4_OPERATIONS.md` for the contract and operator steps.
+The workbench requires explicit approval before inventory posting. Catalog choices are saved durably and rechecked in the posting transaction; products are created only for explicit reviewer intent. Saved reviews restore without another extraction, and terminal SQL outcomes control file/history recovery. Session state holds presentation and transient activity, not lifecycle authority. There is no separate activity-feed service. Real service/UI actions passed under Streamlit AppTest, with no browser acceptance claim. Release remains NO-GO.

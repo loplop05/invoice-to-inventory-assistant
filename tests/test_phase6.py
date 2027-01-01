@@ -281,6 +281,7 @@ class SchemaCommandTests(OfflineTestCase):
             database.apply_schema(settings=MagicMock())
         queries = [c.args[0] for c in cursor.execute.call_args_list]
         self.assertIn("sp_getapplock", queries[0])
+        self.assertIn("IF @@TRANCOUNT = 0 BEGIN TRANSACTION", queries[0])
         self.assertTrue(any("INSERT INTO dbo.SchemaVersion" in q and "(1, 4)" in q for q in queries))
         self.assertEqual(sum("CREATE TABLE dbo.ReviewDrafts" in q for q in queries), 1)
         validate.assert_called_once_with(cursor, 4)

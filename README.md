@@ -6,7 +6,15 @@ A beginner-friendly MVP project using Python, Streamlit, and SQL Server.
 
 The Streamlit app accepts English PDFs and invoice photos, saves each upload under `data/inbox`, reads selectable PDF text, and uses Tesseract OCR for scanned pages. The OpenAI Responses API extracts invoice fields with source evidence. The Invoice Agent Workbench shows invoice details and source text beside the line review, performs read-only SQL catalog and duplicate lookups, and lets the reviewer resolve uncertain matches.
 
-Inventory changes require the explicit **Approve and post invoice** action. Reviewers can select an existing catalog item or explicitly request a new product for an unmatched line. Python revalidates the complete invoice and posts it atomically; duplicates are skipped and recorded, and invalid or unreadable invoices can be quarantined without stock changes. SQL-backed review drafts restore evidence and product choices without another extraction; transient activity and active clients remain session-only. Migration 004 is implemented but unapplied and not yet verified against SQL Server. The `sample_invoices` folder contains ten fictional JOD invoices.
+Inventory changes require the explicit **Approve and post invoice** action. Reviewers can select an existing catalog item or explicitly request a new product for an unmatched line. Python revalidates the complete invoice and posts it atomically; duplicates are skipped and recorded, and invalid or unreadable invoices can be quarantined without stock changes. SQL-backed review drafts restore evidence and product choices without another extraction; transient activity and active clients remain session-only. Fresh setup and migration 004 were verified against an isolated local SQL database on 2027-01-01. The `sample_invoices` folder contains ten fictional JOD invoices.
+
+**Final integration: NO-GO.** Real SQL posting, concurrent duplicate protection,
+rollback, quarantine, saved-review recovery and file/history recovery passed using
+independent known-answer fixtures. The authorized two-request live scanned-invoice
+extraction ended in quarantine without a proposal; Ammar declined further paid calls.
+The final-response budget fix has offline checks only. A complete successful live
+OpenAI extraction through posting remains unverified. See the actual results and
+machine-specific startup command in [release acceptance](docs/RELEASE_ACCEPTANCE.md).
 
 ## Project structure
 
@@ -82,8 +90,10 @@ The workbench never creates a database or applies migrations automatically.
   versioned, use `migrate` without the baseline argument. The runner checks the
   claimed baseline and applies only later scripts, in order, in one transaction.
 
-Migration 004 and the new operator commands are **NOT VERIFIED against SQL Server**;
-no migration was applied during Phase 6. See [operations](docs/PHASE4_OPERATIONS.md)
+Fresh initialization, legacy baseline-3 migration 004, version persistence and an
+idempotent migration were verified in `InvoiceAgent_Acceptance_20270101` on the
+local default instance. This does not upgrade any existing inventory database.
+See [operations](docs/PHASE4_OPERATIONS.md)
 for legacy provenance failures, required manual checks and recovery. Switch back
 to a dedicated runtime identity before starting Streamlit. Runtime permissions
 are SELECT/INSERT/UPDATE on the app tables and UPDATE on `InternalSkuSequence`,
@@ -112,11 +122,13 @@ checks still control posting. No RAG server or paid service is started by setup.
 
 ## Remaining work
 
-- **NOT VERIFIED:** isolated fresh initialization/upgrade, SQL locks, duplicate
-  concurrency, rollback, unknown-commit/file/history recovery, runtime grants and
-  trusted certificate handling; real Streamlit restart/resume and complete review/post flow.
-- **NOT VERIFIED:** actual OCR/LLM evaluation and external RAG contract. Those need
-  separate authorization. Offline checks do not establish production readiness.
+- **Verified in the isolated database:** fresh initialization, migration 004, SQL
+  duplicate concurrency, late posting rollback, quarantine, saved review restoration
+  in a new process, and idempotent post-commit file/history recovery. See acceptance
+  for the exact scope: UI actions used Streamlit AppTest, not browser automation.
+- **NOT VERIFIED:** a successful complete live OpenAI extraction/posting run, real
+  browser interaction, lost commit acknowledgements, runtime least-privilege grants,
+  trusted SQL certificates, and a broader OCR/LLM evaluation. Public-RAG remains disabled.
 - Assign retention, backup/restore and capacity policies before controlled release.
   Identifier conflicts require an authorized catalog correction outside this MVP;
   the workbench continues to block them. See [operations](docs/PHASE4_OPERATIONS.md).

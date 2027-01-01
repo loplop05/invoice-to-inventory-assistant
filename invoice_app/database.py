@@ -262,10 +262,11 @@ def _version_table_sql():
 
 
 def _lock_schema(cursor):
-    # Explicit transaction ownership is required by sp_getapplock even before
-    # the first data query; serialize operator commands, including initialization.
+    # pyodbc can already have opened a transaction. Nesting BEGIN would leave
+    # setup uncommitted after commit(), and closing would roll it all back.
+    # Ensure one transaction for the application lock without nesting it.
     cursor.execute(
-        "SET XACT_ABORT ON; BEGIN TRANSACTION; "
+        "SET XACT_ABORT ON; IF @@TRANCOUNT = 0 BEGIN TRANSACTION; "
         "DECLARE @result int; EXEC @result = sys.sp_getapplock "
         "@Resource=N'InvoiceAssistantSchema', @LockMode=N'Exclusive', "
         "@LockOwner=N'Transaction', @LockTimeout=10000; "

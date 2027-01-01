@@ -267,6 +267,12 @@ class OpenAIInvoiceAgent:
                         text_format=InvoiceProposal,
                         max_output_tokens=self.settings.max_output_tokens,
                         store=False,
+                        # Reserve the last available response for a proposal.
+                        # A tool request here could never receive a follow-up.
+                        **({"tool_choice": "none"} if self.tools and (
+                            tool_round == self.settings.max_tool_rounds
+                            or usage["model_calls"] == self.settings.max_model_calls
+                        ) else {}),
                     )
                     break
                 except Exception as error:
