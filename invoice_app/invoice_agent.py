@@ -13,6 +13,7 @@ from dotenv import load_dotenv
 from openai import OpenAI
 
 from invoice_app.document_reader import InvoiceReading, read_invoice
+from invoice_app.resource_limits import MAX_TOOL_OUTPUT_CHARS
 
 if TYPE_CHECKING:
     from invoice_app.rag_client import RagSettings
@@ -116,7 +117,7 @@ class AgentSettings:
 
     model: str
     max_tool_rounds: int = 8
-    max_tool_output_chars: int = 20_000
+    max_tool_output_chars: int = MAX_TOOL_OUTPUT_CHARS
     max_output_tokens: int = 2_200
     max_model_calls: int = 10
     max_tool_calls: int = 16
@@ -128,7 +129,7 @@ class AgentSettings:
         ):
             if type(getattr(self, name)) is not int or getattr(self, name) < 1:
                 raise InvoiceAgentError(f"{name} must be a positive integer.")
-        ceilings = {"max_tool_rounds": 8, "max_tool_output_chars": 20_000,
+        ceilings = {"max_tool_rounds": 8, "max_tool_output_chars": MAX_TOOL_OUTPUT_CHARS,
                     "max_output_tokens": 8_000, "max_model_calls": 10, "max_tool_calls": 16}
         for name, ceiling in ceilings.items():
             if getattr(self, name) > ceiling:
@@ -148,7 +149,7 @@ class AgentSettings:
             max_tool_rounds=_positive_int_from_env("OPENAI_MAX_TOOL_ROUNDS", 8),
             max_tool_output_chars=_positive_int_from_env(
                 "OPENAI_MAX_TOOL_OUTPUT_CHARS",
-                20_000,
+                MAX_TOOL_OUTPUT_CHARS,
             ),
             max_output_tokens=_positive_int_from_env(
                 "OPENAI_MAX_OUTPUT_TOKENS",

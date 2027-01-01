@@ -1,6 +1,6 @@
 # Project Checklist
 
-Use this as the single progress list. Finish one unchecked item at a time and update this file after each milestone.
+This is the historical V1 checklist and acceptance context. [`REFACTOR_V2.md`](../REFACTOR_V2.md) is the single V2 scope and progress tracker; continue its next unfinished phase, exactly one per chat. Historical stack decisions and completed V1 phases below do not describe V2 implementation or authorize new verification. Keep their evidence intact.
 
 ## Decisions already made
 

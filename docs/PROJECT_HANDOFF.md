@@ -2,6 +2,8 @@
 
 Use this file and `PROJECT_CHECKLIST.md` to continue work in Codex. `AGENTS.md` contains the project's ongoing rules.
 
+**V2 continuation (2027-01-02):** [`REFACTOR_V2.md`](../REFACTOR_V2.md) is the single V2 scope and progress tracker. Follow its next unfinished phase, one phase per chat on `main`. V2 Phase 1 aligns instructions and reuses the shared tool-output ceiling; current runtime remains Streamlit, SQL Server and the custom OpenAI Responses loop. Storage, agent, document and UI replacements belong to later assigned phases. The V1 decisions, six-phase milestones and acceptance evidence below are historical context, not V2 completion or new verification authorization. Existing release remains NO-GO; see the V2 tracker for current implementation/verification status.
+
 ## Project goal
 
 Build a simple Python and Streamlit application that reads supplier invoices and updates the project's SQL Server inventory. The agent extracts and checks invoices; a purchasing or warehouse user reviews the draft and explicitly approves any inventory posting.
@@ -92,4 +94,4 @@ The latest saved proposals contained six wrong fields with reported confidence v
 
 ## Working style
 
-Explain steps in beginner-friendly language. Ask one focused multiple-choice question at a time when a decision is needed. Do not ask again about confirmed decisions. Work through one checklist item at a time and update both handoff files after each completed milestone. Inspect only source files relevant to the current task, but verify those files before changing them.
+Explain steps in beginner-friendly language. Ask one focused multiple-choice question at a time when a decision is needed. Do not ask again about confirmed decisions. For V2, work through one numbered phase per chat and record progress in `REFACTOR_V2.md`; retain this handoff and the checklist as V1 context. Inspect only source files relevant to the current task, but verify those files before changing them.
