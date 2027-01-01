@@ -1,6 +1,6 @@
 """Client-owned NiceGUI workbench using the existing deterministic workflow."""
 from base64 import b64encode
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from hashlib import sha256
 import asyncio
 import logging
@@ -46,6 +46,7 @@ class Workbench:
         self.busy = ""
         self.stage = ""
         self.error = ""
+        self.notice = ""
         self.stale = False
         self.edits = {}
         self.saved = []
@@ -56,6 +57,8 @@ class Workbench:
         self.rows = []
         self.details = None
         self.activity_version = None
+        self.client = nullcontext()
+        self.pending_records = False
 
     def call(self, function, *args, **kwargs):
         # Executor threads do not inherit ContextVars: bind IN the worker.
@@ -65,18 +68,23 @@ class Workbench:
 
     async def perform(self, label, function, *args, accept=None, **kwargs):
         if self.lock.locked():
-            ui.notify("Wait for the current action to finish.", type="warning")
+            with self.client:
+                ui.notify("Wait for the current action to finish.", type="warning")
             return
         async with self.lock:
-            self.busy, self.error = label, ""
+            self.busy, self.error, self.notice = label, "", ""
             self.draw.refresh()
             try:
                 result = await run.io_bound(self.call, function, *args, **kwargs)
                 if accept:
-                    accept(result)
+                    # Controls are rebuilt while work runs. Their old event slot
+                    # may be gone; completion feedback belongs to the live page.
+                    with self.client:
+                        accept(result)
             except (DraftError, StorageError, InventoryViewError, AccessDenied, DatabaseConfigurationError) as error:
                 self.error = str(error)
-                ui.notify(self.error, type="negative")
+                with self.client:
+                    ui.notify(self.error, type="negative")
             except Exception:
                 logging.getLogger(__name__).exception("Workbench action failed")
                 self.error = "The action did not return a confirmed result. Reload the saved review before trying again."
@@ -97,7 +105,8 @@ class Workbench:
             self.stage = ""
 
     async def open(self):
-        ui.colors(primary="#002FA7")
+        self.client = ui.context.client
+        ui.colors(primary="#002FA7", warning="#805500", positive="#176a39")
         ui.add_css(STYLE)
         with ui.header().classes("items-center px-7 gap-3"):
             ui.icon("receipt_long", size="28px").classes("text-primary")
@@ -115,15 +124,27 @@ class Workbench:
         await self.perform("Loading source configuration", get_store, accept=lambda value: setattr(self, "source", value))
 
     async def change_view(self, event):
-        self.view = event.value
+        requested_view = event.value
+        self.view = requested_view
         self.rows, self.details = [], None
+        self.pending_records = requested_view in {"Inventory", "History"} and self.source is not None
         self.draw.refresh()
-        if self.view in {"Inventory", "History"} and self.source and not self.lock.locked():
-            await self.load_rows()
+        if self.pending_records:
+            # Navigation stays responsive while the action finishes. Do not drop
+            # the requested read or display an unqueried table as empty.
+            async with self.lock:
+                pass
+            if self.view == requested_view:
+                self.pending_records = False
+                await self.load_rows()
 
     async def load_rows(self):
-        method = self.source.inventory if self.view == "Inventory" else self.source.history
-        await self.perform("Loading records", method, accept=lambda value: setattr(self, "rows", value))
+        requested_view = self.view
+        method = self.source.inventory if requested_view == "Inventory" else self.source.history
+        def accept(value):
+            if self.view == requested_view:
+                self.rows = value
+        await self.perform("Loading records", method, accept=accept)
 
     def tick(self):
         version = (self.busy, self.stage, len(self.draft.events) if self.draft else 0)
@@ -151,6 +172,8 @@ class Workbench:
                 ui.label(f"Active source: {self.source.identity}").classes("muted break-all")
             if self.error:
                 ui.label(self.error).classes("text-negative").props('role=alert')
+            if self.notice:
+                ui.label(self.notice).classes("text-positive").props('role=status')
             if self.source is None and self.view != "Settings":
                 ui.label("Open Settings to select and verify an existing inventory source.")
             elif self.view == "Workbench":
@@ -389,8 +412,11 @@ class Workbench:
 
     async def analyze(self):
         if self.draft and not self.edits and not self.stale:
-            await self.perform("Analyzing invoice", review.retry_failed_upload, self.draft,
-                               busy=self.working, accept=self.set_draft)
+            if self.draft.reading is None and not self.draft.read_error and not self.draft.agent_error:
+                await self.perform("Analyzing invoice", review.read_and_extract, self.draft, busy=self.working)
+            else:
+                await self.perform("Analyzing invoice", review.retry_failed_upload, self.draft,
+                                   busy=self.working, accept=self.set_draft)
 
     async def act(self, label, function, *args, **kwargs):
         if self.draft and not self.edits and not self.stale:
@@ -470,7 +496,11 @@ class Workbench:
                     require_permission("review")
                     return [warning for draft in self.recovery for warning in reconcile_draft(draft.draft_id)]
                 def accepted(warnings):
-                    self.error = "\n".join(warnings) or "Recovery pass completed without repeating inventory posting."
+                    if warnings:
+                        self.error = "\n".join(warnings)
+                    else:
+                        self.notice = "Recovery pass completed without repeating inventory posting."
+                        self.recovery = []
                 await self.perform("Recovering files and history", reconcile, accept=accepted)
             self.button("Retry file and history recovery", recover)
         self.button("Find unregistered inbox uploads", lambda: self.perform("Finding preserved uploads", unregistered_inbox_files,
@@ -479,5 +509,8 @@ class Workbench:
             async def register(path=path):
                 def create():
                     return review.resume_review(create_draft(path, Path(path).name).draft_id)
-                await self.perform("Registering preserved upload", create, accept=self.set_draft)
+                def accept(draft):
+                    self.orphans = [candidate for candidate in self.orphans if candidate != path]
+                    self.set_draft(draft)
+                await self.perform("Registering preserved upload", create, accept=accept)
             self.button(f"Register {Path(path).name}", register, enabled=not unsaved)

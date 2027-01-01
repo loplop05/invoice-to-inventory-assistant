@@ -22,7 +22,10 @@ def render_inventory(session):
     ui.label("Inventory").classes("text-3xl font-bold")
     ui.label("Up to 200 active products · JOD · quantities and costs are shown exactly as stored.").classes("muted")
     session.button("Refresh inventory", session.load_rows, icon="refresh")
-    table(session.rows, row_key="Internal SKU")
+    if session.pending_records or session.busy == "Loading records":
+        ui.label("Loading inventory…").props("role=status")
+    else:
+        table(session.rows, row_key="Internal SKU")
 
 
 def render_history(session):
@@ -34,7 +37,12 @@ def render_history(session):
             invoice_id = int(event.selection[0]["ID"])
             await session.perform("Loading invoice details", load_invoice_details, invoice_id,
                                   settings=session.source, accept=lambda value: setattr(session, "details", (invoice_id, value)))
-    table(session.rows, row_key="ID", selection="single", on_select=selected)
+    if session.pending_records or session.busy == "Loading records":
+        ui.label("Loading history…").props("role=status")
+    else:
+        history_table = table(session.rows, row_key="ID", selection="single", on_select=selected)
+        if history_table is not None and session.details:
+            history_table.selected = [row for row in session.rows if int(row["ID"]) == session.details[0]]
     if session.details:
         invoice_id, (lines, issues) = session.details
         ui.label(f"Invoice {invoice_id}").classes("text-xl font-bold")

@@ -3,15 +3,16 @@
 A beginner-friendly Python/NiceGUI MVP with selectable local or SQL Server inventory storage.
 
 V2 Phase 5 provides Workbench, Inventory, History and Settings in the normal
-`python app.py` entry point. UI implementation is **complete; runtime/browser
-acceptance is pending**. The previous Streamlit renderer and its dependency remain
-as a temporary fallback until the replacement passes authorized acceptance.
+`python app.py` entry point. **Focused offline UI acceptance passed:** 64 tests and
+browser checks with fictional invoices and disposable storage. Paid extraction,
+live SQL Server and full release acceptance remain pending. The previous Streamlit
+renderer/dependency remains temporarily for the Phase 7 cleanup and CLI access gate.
 
 V2 Phase 2 implements SQLite, JSON and Excel adapters alongside SQL Server.
 Implementation is **complete; verification is pending**. Invoice numbers and item
-identifiers share one case-insensitive policy, confirmed on 2027-01-02. No V2
-storage runtime or posting acceptance has been completed; authorize disposable-source
-acceptance before operational use.
+identifiers share one case-insensitive policy, confirmed on 2027-01-02. Phase 5
+verified SQLite UI posting/recovery and JSON/Excel catalog reads with disposable
+fixtures; full adapter/concurrency and live SQL Server acceptance remain pending.
 `REFACTOR_V2.md` is the current tracker. Historical SQL acceptance below describes
 the V1 implementation, not acceptance of these changes.
 

@@ -233,4 +233,4 @@ class CatalogChecksTests(OfflineTestCase):
         self.assertEqual(draft.duplicate_result, {"is_duplicate": False, "existing_invoice": None})
         self.assertEqual(draft.match_results[2].status, "matched")
         self.assertTrue(draft.events[-1]["details"]["cached"])
-        self.assertEqual(draft.events[-1]["source"], "Cached SQL outcome")
+        self.assertEqual(draft.events[-1]["source"], "Cached inventory outcome")

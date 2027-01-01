@@ -3,11 +3,12 @@
 from dataclasses import replace
 from pathlib import Path
 import asyncio
+from contextlib import contextmanager
 import runpy
 import sys
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
-from unittest.mock import MagicMock, Mock, patch
+from unittest.mock import AsyncMock, MagicMock, Mock, patch
 
 from invoice_app import invoice_review as review, inventory_views
 from invoice_app.inventory_lookup import apply_product_choice, match_products
@@ -243,27 +244,56 @@ class ReviewTests(OfflineTestCase):
             first, second = module["Workbench"](), module["Workbench"]()
             first.draw = SimpleNamespace(refresh=Mock())
             first.call = Mock(return_value="completed")
-            accept = Mock()
+            first.source = SimpleNamespace(inventory=Mock())
+            first.load_rows = AsyncMock()
+            active_client = []
+            @contextmanager
+            def live_client():
+                active_client.append(True)
+                try:
+                    yield
+                finally:
+                    active_client.pop()
+            # NiceGUI Client contexts are reusable; recreate the test context.
+            class ClientContext:
+                def __enter__(self):
+                    self.context = live_client()
+                    return self.context.__enter__()
+                def __exit__(self, *args):
+                    return self.context.__exit__(*args)
+            first.client = ClientContext()
+            def accepted(value):
+                self.assertTrue(active_client, "Completion feedback needs a live page context")
+            accept = Mock(side_effect=accepted)
             action = asyncio.create_task(first.perform("Posting approved invoice", Mock(), accept=accept))
             await asyncio.sleep(0)
             await first.perform("Repeated click", Mock())
+            navigation = asyncio.create_task(first.change_view(SimpleNamespace(value="Inventory")))
+            await asyncio.sleep(0)
+            self.assertTrue(first.pending_records)
+            first.load_rows.assert_not_called()
             self.assertTrue(first.lock.locked())
             self.assertFalse(second.lock.locked())
             first.edits["1.quantity"] = "3"
             self.assertEqual(second.edits, {})
             released.set()
             await action
+            await navigation
             first.call.assert_called_once()
             accept.assert_called_once_with("completed")
             self.assertFalse(first.lock.locked())
+            first.load_rows.assert_awaited_once()
+            self.assertFalse(first.pending_records)
         asyncio.run(scenario())
 
     def test_ui_composes_the_service_and_renders_typed_catalog_rows(self):
         st = MagicMock()
         st.get_option.return_value = "127.0.0.1"
-        st.tabs.return_value = [SimpleNamespace(open=False) for _ in range(3)]
+        st.tabs.return_value = [MagicMock() for _ in range(3)]
         st.columns.side_effect = lambda widths: [MagicMock() for _ in range(widths if isinstance(widths, int) else len(widths))]
         st.session_state = {}
+        st.file_uploader.return_value = None
+        st.selectbox.return_value = None
         st.button.return_value = False
         with patch.dict(sys.modules, {"streamlit": st}):
             ui = runpy.run_path(str(Path(__file__).resolve().parent.parent / "invoice_app/ui/streamlit_fallback.py"))

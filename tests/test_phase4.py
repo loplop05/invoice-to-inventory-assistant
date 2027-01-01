@@ -10,6 +10,7 @@ import os
 import runpy
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 from unittest.mock import MagicMock, Mock, patch
 
 from invoice_app import access, database, document_reader, invoice_workflow, invoice_posting

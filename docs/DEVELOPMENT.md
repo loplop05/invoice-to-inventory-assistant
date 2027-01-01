@@ -156,13 +156,19 @@ current stored draft. The retained previous renderer is started only with
 Remove that fallback/dependency only after authorized replacement acceptance.
 NiceGUI 4.2.0 and its resolved dependencies are pinned in the existing files;
 AnyIO 4.14.2 is required by this NiceGUI release. Installation and metadata/syntax
-checks do not establish UI acceptance. No Phase 5 tests or browser run are authorized
-or claimed by these instructions; consult the V2 tracker for the verification gate.
+checks alone do not establish UI acceptance. Ammar subsequently authorized focused
+Phase 5 verification: 64 checks passed with the command below, and all four views
+were exercised in a loopback browser with disposable fixtures and paid/SQL Server
+connections blocked. Consult the V2 tracker for exact evidence and limits.
+
+```powershell
+.\.venv\Scripts\python.exe -m unittest tests.test_review tests.test_phase4 tests.test_extraction_flow tests.test_approval_workflow -q
+```
 `match_products` and `apply_product_choice` are the canonical pure decision
 functions. Posting supplies fresh locked facts, then retains its independent
 active-product, barcode, duplicate, source and durable-draft checks before writes.
 
-The authorized Phase 5 focused command (not a full-suite run) was:
+The historical V1 Phase 5 focused command (not a full-suite run) was:
 
 ```powershell
 .\tmp\phase1-venv\Scripts\python.exe -m unittest tests.test_review tests.test_extraction_flow tests.test_posting tests.test_approval_workflow tests.test_phase4 tests.test_evaluation -v
