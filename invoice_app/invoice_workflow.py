@@ -1,39 +1,25 @@
-"""Controlled flow from an approved invoice draft to posting or quarantine."""
-
-from __future__ import annotations
+"""Approved actions with SQL-authoritative outcomes and retryable file/history work."""
 
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Sequence
-from uuid import uuid4
 
+from invoice_app.access import require_permission
 from invoice_app.database import DatabaseSettings
-from invoice_app.agent_run_history import AgentRunHistoryError, record_agent_run
 from invoice_app.invoice_agent import AgentRun
-from invoice_app.invoice_models import InvoiceApproval, InvoiceProposal, validate_invoice_approval
-from invoice_app.invoice_posting import (
-    PostingResult,
-    post_invoice,
-)
-from invoice_app.invoice_quarantine import (
-    InvoiceQuarantineError,
-    QuarantineResult,
-    quarantine_invoice,
+from invoice_app.invoice_models import InvoiceApproval, validate_invoice_approval
+from invoice_app.invoice_posting import InvoicePostingError, post_invoice
+from invoice_app.invoice_quarantine import InvoiceQuarantineError, quarantine_invoice
+from invoice_app.review_drafts import (
+    DraftError, TERMINAL, create_draft, save_draft, load_draft, reconcile_draft,
 )
 
 
 class InvoiceWorkflowError(RuntimeError):
-    """A workflow failure that needs attention outside normal posting."""
-
-    def __init__(self, message: str, *, result: "WorkflowResult | None" = None) -> None:
-        super().__init__(message)
-        self.result = result
+    """The SQL draft needs reloading before another action is attempted."""
 
 
 @dataclass(frozen=True)
 class WorkflowResult:
-    """The terminal result returned by an approved workflow action."""
-
     status: str
     invoice_id: int | None
     stored_file_path: str | None
@@ -42,201 +28,87 @@ class WorkflowResult:
     duplicate_of_invoice_id: int | None = None
     line_count: int = 0
     created_internal_skus: tuple[str, ...] = ()
+    reconciliation_warnings: tuple[str, ...] = ()
+
+
+def restored_result(draft, settings=None):
+    warnings = reconcile_draft(draft.draft_id, settings)
+    saved = draft.snapshot.get("terminal_result", {})
+    messages = {
+        "Processed": "Invoice posted successfully.",
+        "Duplicate": "Duplicate invoice skipped; no inventory changes were made.",
+        "Quarantined": "Invoice quarantined; no inventory changes were made.",
+    }
+    return WorkflowResult(
+        status=draft.status, invoice_id=draft.invoice_id, stored_file_path=draft.target_path,
+        message=messages[draft.status] + f" Database invoice ID: {draft.invoice_id}.",
+        issues=tuple(draft.snapshot.get("terminal_issues", [])),
+        duplicate_of_invoice_id=saved.get("duplicate_of_invoice_id"),
+        line_count=saved.get("line_count", 0),
+        created_internal_skus=tuple(saved.get("created_internal_skus", [])),
+        reconciliation_warnings=warnings,
+    )
+
+
+def _prepare(source_path, original_file_name, run, approval, settings, draft_id):
+    if draft_id is not None:
+        return load_draft(draft_id, settings)
+    draft = create_draft(source_path, original_file_name, agent_run=run, settings=settings)
+    if draft.status in TERMINAL or run is None:
+        return draft
+    return save_draft(draft.draft_id, draft.version, reading=None, agent_run=run,
+                      selected_products=approval.selected_products if approval else {},
+                      new_product_lines=approval.create_new_line_numbers if approval else (), settings=settings)
 
 
 def process_extracted_invoice(
-    source_path: str | Path,
-    *,
-    original_file_name: str,
-    agent_run: AgentRun,
-    settings: DatabaseSettings | None = None,
-    record_run: bool = True,
-    approval: InvoiceApproval | None = None,
+    source_path: str | Path, *, original_file_name: str, agent_run: AgentRun,
+    settings: DatabaseSettings | None = None, approval: InvoiceApproval | None = None,
+    draft_id: str | None = None, draft_version: int | None = None,
 ) -> WorkflowResult:
-    """Post an approved, valid extraction or quarantine the complete invoice."""
-
-    approval_issues = validate_invoice_approval(agent_run.proposal, approval)
-    if approval_issues:
-        # An unapproved draft stays in the inbox, without even a quarantine write.
-        raise InvoiceWorkflowError("; ".join(approval_issues))
-    source_file = _safe_inbox_file(source_path)
-    issues = tuple(str(issue) for issue in agent_run.validation_issues)
+    require_permission("post")
+    require_permission("review")
+    issues = validate_invoice_approval(agent_run.proposal, approval)
     if issues:
-        result = _quarantine(
-            source_file,
-            original_file_name=original_file_name,
-            issues=issues,
-            proposal=agent_run.proposal,
-            settings=settings,
-        )
-        return record_terminal_run(result, agent_run, settings) if record_run else result
-
-    processed_file = _move_to_processed(source_file)
+        raise InvoiceWorkflowError("; ".join(issues))
     try:
-        posting = post_invoice(
-            agent_run.proposal,
-            original_file_name=original_file_name,
-            stored_file_path=str(processed_file),
-            settings=settings,
-            approval=approval,
-        )
-    except Exception as error:
-        _restore_to_inbox(processed_file, source_file)
-        result = _quarantine(
-            source_file,
-            original_file_name=original_file_name,
-            issues=(str(error),),
-            proposal=agent_run.proposal,
-            settings=settings,
-        )
-        return record_terminal_run(result, agent_run, settings) if record_run else result
-
-    result = _posting_result(posting, processed_file)
-    return record_terminal_run(result, agent_run, settings) if record_run else result
+        draft = _prepare(source_path, original_file_name, agent_run, approval, settings, draft_id)
+        if draft.status in TERMINAL:
+            return restored_result(draft, settings)
+        version = draft.version if draft_version is None else draft_version
+        if agent_run.validation_issues:
+            quarantine_invoice(draft.source_path, original_file_name=draft.original_name,
+                               issues=agent_run.validation_issues, proposal=agent_run.proposal,
+                               settings=settings, draft_id=draft.draft_id, draft_version=version)
+        else:
+            post_invoice(agent_run.proposal, original_file_name=draft.original_name,
+                         stored_file_path=draft.source_path, settings=settings, approval=approval,
+                         draft_id=draft.draft_id, draft_version=version)
+        return restored_result(load_draft(draft.draft_id, settings), settings)
+    except (InvoicePostingError, InvoiceQuarantineError, DraftError) as error:
+        # A lost commit acknowledgement is not proof of rollback. Never move or
+        # quarantine a file based on that exception. SQL decides on reload.
+        raise InvoiceWorkflowError(str(error)) from None
 
 
-def quarantine_failed_upload(
-    source_path: str | Path,
-    *,
-    original_file_name: str,
-    issue: str,
-    settings: DatabaseSettings | None = None,
-) -> WorkflowResult:
-    """Quarantine a file when reading or AI extraction fails before a proposal."""
-
-    result = _quarantine(
-        _safe_inbox_file(source_path),
-        original_file_name=original_file_name,
-        issues=(issue,),
-        settings=settings,
-    )
-    return record_terminal_run(result, None, settings)
+def quarantine_failed_upload(source_path, *, original_file_name, issue, settings=None,
+                             draft_id=None, draft_version=None):
+    return _quarantine_action(source_path, original_file_name, None, issue, settings, draft_id, draft_version)
 
 
-def quarantine_extracted_invoice(
-    source_path: str | Path,
-    *,
-    original_file_name: str,
-    agent_run: AgentRun,
-    issue: str,
-    settings: DatabaseSettings | None = None,
-) -> WorkflowResult:
-    """Quarantine a reviewed draft without making inventory changes."""
-
-    result = _quarantine(
-        _safe_inbox_file(source_path),
-        original_file_name=original_file_name,
-        issues=(issue,),
-        proposal=agent_run.proposal,
-        settings=settings,
-    )
-    return record_terminal_run(result, agent_run, settings)
+def quarantine_extracted_invoice(source_path, *, original_file_name, agent_run, issue,
+                                 settings=None, draft_id=None, draft_version=None):
+    return _quarantine_action(source_path, original_file_name, agent_run, issue, settings, draft_id, draft_version)
 
 
-def record_terminal_run(
-    result: WorkflowResult,
-    agent_run: AgentRun | None,
-    settings: DatabaseSettings | None,
-) -> WorkflowResult:
+def _quarantine_action(source_path, original_name, run, issue, settings, draft_id, version):
+    require_permission("review")
     try:
-        record_agent_run(
-            agent_run,
-            invoice_id=result.invoice_id,
-            final_status=result.status,
-            error_text="; ".join(result.issues) if result.issues else None,
-            settings=settings,
-        )
-    except AgentRunHistoryError as error:
-        raise InvoiceWorkflowError(
-            f"{result.status} completed for invoice {result.invoice_id}, but run history could not be recorded.",
-            result=result,
-        ) from error
-    return result
-
-
-def _quarantine(
-    source_file: Path,
-    *,
-    original_file_name: str,
-    issues: Sequence[str],
-    proposal: InvoiceProposal | None = None,
-    settings: DatabaseSettings | None,
-) -> WorkflowResult:
-    try:
-        result = quarantine_invoice(
-            source_file,
-            original_file_name=original_file_name,
-            issues=issues,
-            proposal=proposal,
-            settings=settings,
-        )
-    except InvoiceQuarantineError as error:
-        raise InvoiceWorkflowError(str(error)) from error
-    return _quarantine_result(result, issues)
-
-
-def _posting_result(result: PostingResult, stored_file: Path) -> WorkflowResult:
-    if result.status == "Duplicate":
-        message = (
-            "Duplicate invoice skipped; no inventory changes were made. "
-            f"It was recorded as invoice {result.invoice_id}."
-        )
-    else:
-        message = (
-            f"Invoice posted successfully with {result.line_count} line(s). "
-            f"Database invoice ID: {result.invoice_id}."
-        )
-    return WorkflowResult(
-        status=result.status,
-        invoice_id=result.invoice_id,
-        stored_file_path=str(stored_file),
-        message=message,
-        issues=(),
-        duplicate_of_invoice_id=result.duplicate_of_invoice_id,
-        line_count=result.line_count,
-        created_internal_skus=result.created_internal_skus,
-    )
-
-
-def _quarantine_result(
-    result: QuarantineResult,
-    issues: Sequence[str],
-) -> WorkflowResult:
-    return WorkflowResult(
-        status="Quarantined",
-        invoice_id=result.invoice_id,
-        stored_file_path=result.stored_file_path,
-        message=(
-            "Invoice quarantined; no inventory changes were made. "
-            f"Recorded {result.issue_count} issue(s)."
-        ),
-        issues=tuple(issues),
-    )
-
-
-def _safe_inbox_file(source_path: str | Path) -> Path:
-    inbox_root = (Path(__file__).resolve().parent.parent / "data" / "inbox").resolve()
-    source_file = Path(source_path).resolve()
-    if source_file.parent != inbox_root or not source_file.is_file():
-        raise InvoiceWorkflowError("The invoice must be an existing file directly inside data/inbox.")
-    return source_file
-
-
-def _move_to_processed(source_file: Path) -> Path:
-    processed_root = (Path(__file__).resolve().parent.parent / "data" / "processed").resolve()
-    processed_root.mkdir(parents=True, exist_ok=True)
-    target_file = processed_root / f"{source_file.stem}_processed_{uuid4().hex[:8]}{source_file.suffix}"
-    try:
-        source_file.replace(target_file)
-    except OSError as error:
-        raise InvoiceWorkflowError("The invoice could not be moved to data/processed.") from error
-    return target_file
-
-
-def _restore_to_inbox(processed_file: Path, source_file: Path) -> None:
-    try:
-        processed_file.replace(source_file)
-    except OSError as error:
-        raise InvoiceWorkflowError(
-            "Posting failed and the invoice could not be restored to data/inbox."
-        ) from error
+        draft = _prepare(source_path, original_name, run, None, settings, draft_id)
+        if draft.status not in TERMINAL:
+            quarantine_invoice(draft.source_path, original_file_name=draft.original_name,
+                               issues=(issue,), proposal=run.proposal if run else None, settings=settings,
+                               draft_id=draft.draft_id, draft_version=draft.version if version is None else version)
+        return restored_result(load_draft(draft.draft_id, settings), settings)
+    except (InvoiceQuarantineError, DraftError) as error:
+        raise InvoiceWorkflowError(str(error)) from None

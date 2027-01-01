@@ -263,3 +263,155 @@ No remaining Phase 3 implementation blocker is known. **Phase 4 is ready to begi
 when requested and has not started.** Live SQL/OCR/API/workbench verification and
 support for additional supplier layouts remain separately pending. No commit,
 push, merge, deployment, publication, or destructive operation was performed.
+
+## Phase 4 - complete in code; isolated SQL and deployment gates remain (2027-01-01)
+
+Starting commit: `275892ddd3976106ef9759d3da06ffc584474647`, clean working tree.
+Phases 1, 2, and 3 were confirmed complete from this record and the current
+approval/transaction boundaries. Inspection stayed within the requested runtime
+files, directly affected agent request boundary, SQL/configuration, focused
+offline fixtures, and continuation documentation. No repository audit or full
+suite/OCR evaluation was repeated. One app and one SQL Server remain.
+
+### Implemented boundaries
+
+- `invoice_app/access.py`, `.streamlit/config.toml`: local OS-user trust and
+  loopback binding by default. Server actions independently require read/review/
+  post capabilities; posting requires all three. Effective non-loopback binding
+  and non-local deployment mode fail closed. The app does not authenticate
+  proxy headers or accept client/model-supplied actors. No trusted shared
+  provider configuration was found: project/user Streamlit secrets files were
+  absent and recognized identity environment names were absent (values were not
+  read). **External sharing remains disabled**, with an explicit trusted-identity
+  integration blocker. No custom passwords or hosting infrastructure were added.
+- `database.py`, `.env.example`: independent encryption/certificate trust flags,
+  encrypted and verified by default; production refuses either encryption-off
+  or trust bypass, even on explicit settings objects. Explicit self-signed local
+  development remains available. ODBC values are escaped, password repr is
+  suppressed, and driver connection errors do not expose details. Existing
+  configured Windows/SQL credentials are used without privilege fallback;
+  runtime least-privilege grants are documented, not claimed applied or verified.
+- `review_drafts.py`, migration **004_review_drafts.sql**, and matching fresh
+  schema addition: one `ReviewDrafts` table with UUID, canonical source/hash,
+  versioned bounded snapshot, mapping choices, last actor, status/timestamps,
+  optimistic version, and FKs to existing invoice/run records. Uploaded/reading
+  state is saved before extraction; returned proposals and mapping changes are
+  saved before approval. Saved reviews restore proposals/evidence/choices without
+  another paid extraction. Changed files, stale versions, unsaved proposals, and
+  different reviewer choices block terminal writes. Agent OCR page attempts are
+  reserved in SQL before execution, including failures, so restart cannot reset
+  the one-extra-reading budget. Approval itself is never resumed as permission.
+- `invoice_posting.py`, `invoice_quarantine.py`, `invoice_workflow.py`: lock the
+  durable draft and atomically link its terminal status/target to the existing
+  SQL invoice and inventory/issue transaction. Files remain in inbox until SQL
+  commits. Separate bounded reconciliation checks hashes and moves files, then
+  records history with its SQL marker in the same transaction as `AgentRuns`.
+  Retrying file/history completion never reposts stock. A lost commit response
+  is not called a rollback and does not automatically quarantine/move an invoice.
+  Existing full-invoice checks, selected products, exact identifiers, Decimal
+  values, SKU uniqueness, mapping provenance, processed-only duplicate behavior,
+  and unchanged SellingPrice remain. Lower services now require a saved draft;
+  the workflow supplies it and owns reconciliation. No alternate posting route.
+- `app.py`: SQL-backed saved-review/resume, immediate mapping saves, retry-save
+  without extraction, reload after an unknown SQL outcome, terminal file/history
+  recovery, and bounded registration of untracked inbox uploads. Terminal results
+  display reconciliation warnings. UI events/catalog caches/active clients remain
+  presentation state, with at most 100 activity entries. Upload names are bounded
+  and written exclusively so an existing local file cannot be overwritten.
+- `resource_limits.py`, `document_reader.py`, `invoice_agent.py`, `rag_client.py`:
+  25 MB, 20 pages, 450 DPI, 40M pixels per page/photo/embedded image, 200M rendered
+  and unique embedded pixels per document, 200 image references, 30K text/page,
+  100K text/invoice, 500K serialized request characters, 4K tool arguments, 20K
+  tool output, and hard model/tool ceilings. RAG questions are capped at 2K
+  characters; responses at 128K bytes, 20 sources/evidence items, and 20K context
+  characters. Oversize required data blocks instead of silent truncation. OCR
+  stdout is file-backed and read with a ceiling; existing timeouts remain.
+  Draft JSON is capped at 1 MB; stored tool traces are compact metadata without
+  full arguments/results. Native decoding is not claimed to be a parser sandbox.
+
+### Removed and preserved
+
+After targeted caller searches, removed the old workflow `_move_to_processed`,
+`_restore_to_inbox`, `_safe_inbox_file`, `_quarantine`, `_posting_result`,
+`_quarantine_result`, and `record_terminal_run` helpers and unused `record_run`
+opt-out. Removed quarantine's precommit rename/restore logic and unused folder
+constant. Removed independent history-connection/commit handling; its only caller
+now uses the reconciler's transaction. Removed the obsolete error-attached-result
+UI branches/exception field, unused posting import, redundant presentation-state
+assignments, and duplicate upload size constant. Session state still holds the
+active view, agent/cache, and transient activity; it is not lifecycle authority.
+No dependency or historical migration/report was deleted.
+
+Untracked only `data/inbox/20261213_123037_be620b16_invoice_10_sunrise_cafe_scan.pdf`
+with `git rm --cached`. Its file bytes differ from the named sample, so byte hashes
+alone did not classify it. `sample_invoices/README.txt` explicitly labels all
+samples fictional. A controlled PyMuPDF comparison of those two files confirmed
+one identical full-page render (150 DPI, 1241x1754; pixel hash
+`49b151b641b3a354c3f9365f585d3cc02e2ccaa2d673eca3113f0295d17807fa`), identical
+original embedded image pixels (1489x2105; hash
+`2afe3b779b46fe0b4cb295b5ab041302afc86b9904bd7f33a07684e6aa02f824`), empty text,
+and no drawings/annotations. It is a disposable fictional working copy. The local
+file, canonical sample, and Git history were preserved. Working folders remain
+ignored; Streamlit secrets/private-key files are now ignored as well.
+
+### Actual offline verification
+
+All checks used the existing ignored pinned Python environment via RTK. New
+`tests/test_phase4.py` adds **23** controlled checks. Existing posting/workflow/
+agent/composition fixtures were updated to the durable boundary and safe errors.
+
+| Check | Actual result |
+| --- | --- |
+| Initial focused 81-check attempt | Stopped in setup: the offline subprocess guard caught a lazy Streamlit import. No production checks executed. The harness now injects a minimal configuration facade instead of starting the Streamlit runtime. |
+| Corrected focused run: Phase 4, posting, approval workflow, agent, composition | 77 passed; four fixture/expectation errors remained (strict fake tool schema, missing permission injection in two actual-handler tests, generic safe tool-error expectation). |
+| Four affected checks after fixture fixes | 4 passed. |
+| Follow-up after durable OCR reservation/history cleanup and three new cases | 20 passed. |
+| Final affected run after service draft requirements, actual OCR reservation handler and bounded OCR-output case | **44 passed**, including all 23 Phase 4 checks, 12 posting checks, 6 approval/quarantine/UI checks, 2 extraction-handler checks, and malformed-tool arguments. |
+| Recovery-only follow-up after making pending warnings actionable | **4 passed**; repeated recovery checks, no new distinct cases. |
+| Final audit-cap follow-up | **3 passed** after applying the same snapshot byte cap to OCR reservations, saved choices, and terminal metadata; includes an oversize terminal snapshot blocked before SQL. Existing methods/subcases, no new distinct checks. |
+| Distinct checks passing across focused runs | **87**. This is not a full-suite run and repeated methods are not counted twice. |
+| Final syntax / whitespace review | All 18 changed Python paths compiled successfully; `git diff --check` passed. |
+| SQL files | Fresh-schema/migration-004 contract text parity checked offline; neither was executed. |
+| Disposable PDF classification | Two read-only render/image comparisons; no OCR, extraction, real invoice, or paid request. |
+| Local file/configuration preservation | Original inbox byte hash unchanged after untracking; loopback/CORS/XSRF TOML parsed successfully; Git ignore rules confirmed for working folders, dotenv and Streamlit secrets, and private keys. |
+
+Checks cover server-side denial before files/SQL, production transport rejection,
+snapshot/evidence/choice round-trip, actual UI restore without extraction,
+optimistic versions and changed hashes/choices, durable OCR attempts, terminal
+reload without posting, all three terminal file moves, retry after rename but
+before SQL flag, missing/conflicting file preservation, independent history/file
+failures, marker-based history idempotency, bounded inputs, existing posting
+rollback/duplicate contracts, and actual reviewer handlers. Filesystem recovery
+uses disposable non-invoice bytes in temporary directories; SQL/model/UI clients
+are recording fakes. These checks do **not** establish real SQL lock behavior,
+concurrency, constraints, commit acknowledgement behavior, or runtime grants.
+
+The main final focused command was:
+
+```text
+rtk proxy tmp/phase1-venv/Scripts/python.exe -m unittest tests.test_phase4 tests.test_posting.PostingTests tests.test_approval_workflow tests.test_extraction_flow.CompositionTests.test_workbench_reuses_the_shared_invoice_agent_and_ocr_cache tests.test_extraction_flow.CompositionTests.test_workbench_retains_failed_run_tool_outcomes_and_usage tests.test_agent.AgentTests.test_unknown_tool_and_malformed_arguments_never_reach_handler -v
+```
+
+### Remaining gates and Phase 5 readiness
+
+Migration 004 is **unapplied**. An authorized isolated SQL run must verify schema,
+two-session approval/save races, duplicate posting, rollback/unknown commit
+recovery, history-marker concurrency, file recovery, and runtime permissions.
+Trusted SQL certificate/name verification and live Streamlit restart/resume remain
+unverified. No real SQL database, paid OpenAI/RAG, real invoice, OCR evaluation,
+deployment, commit, push, or merge was used in this phase.
+
+Shared deployment remains a separate **production blocker**: trusted identity,
+identity-to-review/post permissions, and ingress/TLS configuration are not
+available or implemented. Retention is also unresolved: only necessary bounded
+resume/audit data is stored, but business retention/archival/deletion periods,
+backup/restore policy, and capacity monitoring still need an owner. No automatic
+purge was invented. Historical lifecycle inconsistencies are preserved for
+operator investigation rather than automatically rewritten. A provider response
+lost before its SQL snapshot commit cannot be recovered atomically; Uploaded
+drafts never automatically repeat paid extraction.
+
+See `PHASE4_OPERATIONS.md` for configuration, least privilege, state/recovery
+contracts, limits, retention, and operator steps. **Phase 4 implementation is
+complete; Phase 5 can begin when requested**, with the isolated SQL and external
+deployment gates explicitly carried forward. Phase 5 has not started; stop here.

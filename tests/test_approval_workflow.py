@@ -18,18 +18,19 @@ class ApprovalWorkflowTests(OfflineTestCase):
         self.run = SimpleNamespace(proposal=proposal(), validation_issues=())
         self.source = Path("offline/inbox.pdf")
         self.processed = Path("offline/processed.pdf")
-        self.safe = self.enterContext(patch.object(workflow, "_safe_inbox_file", return_value=self.source))
-        self.move = self.enterContext(patch.object(workflow, "_move_to_processed", return_value=self.processed))
-        self.restore = self.enterContext(patch.object(workflow, "_restore_to_inbox"))
+        self.saved = SimpleNamespace(draft_id="offline-id", version=1, source_path=str(self.source),
+                                     original_name="fictional.pdf", status="PendingReview")
+        self.prepare = self.enterContext(patch.object(workflow, "_prepare", return_value=self.saved))
+        self.load = self.enterContext(patch.object(workflow, "load_draft", return_value=self.saved))
         self.post = self.enterContext(patch.object(workflow, "post_invoice", return_value=PostingResult(
             invoice_id=10, status="Processed", duplicate_of_invoice_id=None,
             line_count=1, created_internal_skus=(),
         )))
-        self.quarantine = self.enterContext(patch.object(workflow, "_quarantine", return_value=workflow.WorkflowResult(
-            status="Quarantined", invoice_id=11, stored_file_path="offline/quarantine.pdf",
-            message="Quarantined", issues=("blocked",),
+        self.quarantine = self.enterContext(patch.object(workflow, "quarantine_invoice"))
+        self.history = self.enterContext(patch.object(workflow, "restored_result", return_value=workflow.WorkflowResult(
+            status="Processed", invoice_id=10, stored_file_path="offline/processed.pdf",
+            message="Processed", issues=(),
         )))
-        self.history = self.enterContext(patch.object(workflow, "record_terminal_run", side_effect=lambda result, *args: result))
 
     def process(self, approval=None):
         return workflow.process_extracted_invoice(
@@ -40,7 +41,7 @@ class ApprovalWorkflowTests(OfflineTestCase):
         for approval in (None, InvoiceApproval()):
             with self.subTest(approval=approval), self.assertRaisesRegex(workflow.InvoiceWorkflowError, "approval"):
                 self.process(approval)
-        for call in (self.safe, self.move, self.post, self.quarantine, self.history):
+        for call in (self.prepare, self.post, self.quarantine, self.history):
             call.assert_not_called()
 
     def test_workflow_passes_the_same_explicit_decisions_to_final_boundary(self):
@@ -49,22 +50,24 @@ class ApprovalWorkflowTests(OfflineTestCase):
         self.assertIs(self.post.call_args.kwargs["approval"], approval)
         self.quarantine.assert_not_called()
 
-    def test_final_boundary_failure_restores_then_quarantines_the_whole_invoice(self):
+    def test_final_boundary_failure_leaves_staged_file_for_sql_outcome_reload(self):
         self.post.side_effect = InvoicePostingError("source or catalog changed")
-        result = self.process(InvoiceApproval(approved=True))
-        self.assertEqual(result.status, "Quarantined")
-        self.restore.assert_called_once_with(self.processed, self.source)
-        self.quarantine.assert_called_once()
-        self.assertEqual(self.quarantine.call_args.kwargs["issues"], ("source or catalog changed",))
+        with self.assertRaises(workflow.InvoiceWorkflowError):
+            self.process(InvoiceApproval(approved=True))
+        self.quarantine.assert_not_called()
+        self.history.assert_not_called()
 
     def test_validation_warning_and_explicit_quarantine_never_call_posting(self):
         self.run.validation_issues = ("source is uncertain",)
+        self.history.return_value = workflow.WorkflowResult(
+            status="Quarantined", invoice_id=11, stored_file_path="offline/quarantine.pdf",
+            message="Quarantined", issues=("blocked",),
+        )
         self.assertEqual(self.process(InvoiceApproval(approved=True)).status, "Quarantined")
         result = workflow.quarantine_extracted_invoice(
             self.source, original_file_name="fictional.pdf", agent_run=self.run, issue="Reviewer chose quarantine",
         )
         self.assertEqual(result.status, "Quarantined")
-        self.move.assert_not_called()
         self.post.assert_not_called()
 
 
@@ -80,6 +83,7 @@ class WorkbenchApprovalTests(OfflineTestCase):
             InvoiceApproval=InvoiceApproval, InvoicePostingError=InvoicePostingError,
             InvoiceWorkflowError=workflow.InvoiceWorkflowError,
             st=MagicMock(), _utc_now=Mock(return_value="offline-time"), _add_event=Mock(),
+            require_permission=Mock(), _save_review=Mock(return_value=True),
             _draft_posting_ready=Mock(return_value=True), process_extracted_invoice=Mock(return_value=result),
         )
         exec(compile(functions, str(path), "exec"), namespace)
@@ -97,6 +101,7 @@ class WorkbenchApprovalTests(OfflineTestCase):
                 invoice.items.append(invoice.items[0].model_copy(deep=True, update={"line_number": 2}))
                 draft = dict(
                     stored_path="fictional.pdf", original_name="fictional.pdf", selected_products={},
+                    draft_id="offline-id", draft_version=1,
                     selected_product_details={}, new_product_lines=[1, 2], lookup_errors=[],
                     duplicate_result={"is_duplicate": duplicate},
                     agent_run=SimpleNamespace(proposal=invoice, validation_issues=()),
@@ -128,21 +133,24 @@ class QuarantineWriteTests(OfflineTestCase):
                 if fail_commit:
                     connection.commit.side_effect = RuntimeError("forced failure")
                 with patch.object(quarantine, "_safe_inbox_file", return_value=source), \
-                        patch.object(quarantine, "QUARANTINE_DIR", folder), \
+                        patch.object(quarantine, "lock_pending", return_value=SimpleNamespace(original_name="fictional.pdf")), \
+                        patch.object(quarantine, "terminal_path", return_value="offline/quarantine.pdf"), \
+                        patch.object(quarantine, "finish_draft") as finish, \
                         patch.object(quarantine, "connect", return_value=connection):
                     if fail_commit:
                         with self.assertRaises(quarantine.InvoiceQuarantineError):
                             quarantine.quarantine_invoice(source, original_file_name="fictional.pdf",
-                                                          issues=("unsupported source",), proposal=proposal())
+                                                          issues=("unsupported source",), proposal=proposal(), draft_id="offline-id")
                         connection.rollback.assert_called_once()
-                        target.replace.assert_called_once_with(source)
+                        target.replace.assert_not_called()
                     else:
                         result = quarantine.quarantine_invoice(source, original_file_name="fictional.pdf",
-                                                               issues=("unsupported source",), proposal=proposal())
+                                                               issues=("unsupported source",), proposal=proposal(), draft_id="offline-id")
                         self.assertEqual(result.invoice_id, 11)
                         connection.rollback.assert_not_called()
                 for call in cursor.execute.call_args_list:
                     for table in ("dbo.Products", "dbo.InvoiceLines", "dbo.SupplierProductCodes"):
                         self.assertNotIn(table, call.args[0])
-                source.replace.assert_called_once_with(target)
+                source.replace.assert_not_called()
+                finish.assert_called_once()
                 connection.close.assert_called_once()

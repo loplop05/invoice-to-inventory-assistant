@@ -3,13 +3,15 @@
 from __future__ import annotations
 
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 import re
 from typing import Iterator
 
 import pyodbc
 from dotenv import load_dotenv
+
+from invoice_app.access import require_permission
 
 
 PROJECT_DIR = Path(__file__).resolve().parent.parent
@@ -21,6 +23,20 @@ class DatabaseConfigurationError(RuntimeError):
     """A missing or unsafe database configuration value."""
 
 
+def _production():
+    environment = os.getenv("APP_ENV", "development").strip().lower()
+    if environment not in {"development", "production"}:
+        raise DatabaseConfigurationError("APP_ENV must be development or production.")
+    return environment == "production"
+
+
+def _boolean(name, default):
+    value = os.getenv(name, default).strip().lower()
+    if value not in {"1", "true", "yes", "0", "false", "no"}:
+        raise DatabaseConfigurationError(f"{name} must be yes or no.")
+    return value in {"1", "true", "yes"}
+
+
 @dataclass(frozen=True)
 class DatabaseSettings:
     server: str
@@ -29,7 +45,8 @@ class DatabaseSettings:
     auth: str
     trust_server_certificate: bool
     user: str | None = None
-    password: str | None = None
+    password: str | None = field(default=None, repr=False)
+    encrypt: bool = True
 
     @classmethod
     def from_environment(cls) -> "DatabaseSettings":
@@ -38,10 +55,10 @@ class DatabaseSettings:
         database = os.getenv("SQL_DATABASE", "").strip()
         driver = os.getenv("SQL_DRIVER", "ODBC Driver 18 for SQL Server").strip()
         auth = os.getenv("SQL_AUTH", "windows").strip().lower()
-        trust_server_certificate = os.getenv(
-            "SQL_TRUST_SERVER_CERTIFICATE",
-            "yes",
-        ).strip().lower() in {"1", "true", "yes"}
+        trust_server_certificate = _boolean("SQL_TRUST_SERVER_CERTIFICATE", "no")
+        encrypt = _boolean("SQL_ENCRYPT", "yes")
+        if _production() and (not encrypt or trust_server_certificate):
+            raise DatabaseConfigurationError("Production SQL requires encryption and certificate verification.")
 
         if not server:
             raise DatabaseConfigurationError("Set SQL_SERVER in the environment.")
@@ -69,15 +86,20 @@ class DatabaseSettings:
             trust_server_certificate=trust_server_certificate,
             user=user,
             password=password,
+            encrypt=encrypt,
         )
 
     def connection_string(self, database: str | None = None) -> str:
         target_database = database or self.database
+        if _production() and (not self.encrypt or self.trust_server_certificate):
+            raise DatabaseConfigurationError("Production SQL requires encryption and certificate verification.")
+        def quoted(value):
+            return "{" + str(value).replace("}", "}}") + "}"
         parts = [
-            f"DRIVER={{{self.driver}}}",
-            f"SERVER={self.server}",
-            f"DATABASE={target_database}",
-            f"Encrypt={'yes' if self.trust_server_certificate else 'no'}",
+            f"DRIVER={quoted(self.driver)}",
+            f"SERVER={quoted(self.server)}",
+            f"DATABASE={quoted(target_database)}",
+            f"Encrypt={'yes' if self.encrypt else 'no'}",
             f"TrustServerCertificate={'yes' if self.trust_server_certificate else 'no'}",
         ]
         if self.auth == "windows":
@@ -85,8 +107,8 @@ class DatabaseSettings:
         else:
             parts.extend(
                 [
-                    f"UID={self.user}",
-                    f"PWD={self.password}",
+                    f"UID={quoted(self.user)}",
+                    f"PWD={quoted(self.password)}",
                 ]
             )
         return ";".join(parts)
@@ -100,12 +122,14 @@ def connect(
 ):
     """Open a connection using settings outside source code."""
 
+    require_permission("read")
     active_settings = settings or DatabaseSettings.from_environment()
-    return pyodbc.connect(
-        active_settings.connection_string(database),
-        timeout=10,
-        autocommit=autocommit,
-    )
+    try:
+        return pyodbc.connect(
+            active_settings.connection_string(database), timeout=10, autocommit=autocommit,
+        )
+    except pyodbc.Error:
+        raise DatabaseConfigurationError("SQL connection failed. Check transport and credentials locally.") from None
 
 
 def _schema_batches(schema_text: str) -> Iterator[str]:

@@ -12,6 +12,7 @@ from urllib.request import Request, urlopen
 from dotenv import load_dotenv
 
 from invoice_app.invoice_agent import AgentTool
+from invoice_app.resource_limits import MAX_RAG_QUESTION_CHARS, MAX_RAG_RESPONSE_BYTES, MAX_TOOL_OUTPUT_CHARS
 
 
 class RagClientError(RuntimeError):
@@ -72,8 +73,12 @@ class RagClient:
         self.settings = settings or RagSettings.from_environment()
 
     def ask(self, question: str) -> RagAnswer:
+        if not self.settings.enabled:
+            raise RagClientError("The optional context service is disabled.")
         if not question.strip():
             raise RagClientError("RAG questions cannot be empty.")
+        if len(question) > MAX_RAG_QUESTION_CHARS:
+            raise RagClientError("RAG question exceeds the request limit.")
 
         request = Request(
             f"{self.settings.base_url}/api/ask",
@@ -83,20 +88,30 @@ class RagClient:
         )
         try:
             with urlopen(request, timeout=self.settings.timeout_seconds) as response:
-                payload = json.loads(response.read().decode("utf-8"))
+                body = response.read(MAX_RAG_RESPONSE_BYTES + 1)
+                if len(body) > MAX_RAG_RESPONSE_BYTES:
+                    raise RagClientError("RAG response exceeds the byte limit.")
+                payload = json.loads(body.decode("utf-8"))
         except HTTPError as error:
             raise RagClientError(f"RAG service returned HTTP {error.code}.") from error
         except (URLError, TimeoutError) as error:
             raise RagClientError(
                 "RAG service is unavailable. Continue with invoice evidence; supplier context is advisory."
             ) from error
-        except json.JSONDecodeError as error:
+        except (ValueError, UnicodeError, RecursionError) as error:
             raise RagClientError("RAG service returned invalid JSON.") from error
 
         if not isinstance(payload, dict):
             raise RagClientError("RAG service returned an invalid response object.")
         if payload.get("error"):
-            raise RagClientError(str(payload["error"]))
+            raise RagClientError("RAG service reported an error.")
+        if len(json.dumps(payload, ensure_ascii=False)) > MAX_TOOL_OUTPUT_CHARS:
+            raise RagClientError("RAG context exceeds the tool-output limit.")
+        if not isinstance(payload.get("answer", ""), str) or any(
+            not isinstance(payload.get(key, []), list) or len(payload.get(key, [])) > 20
+            for key in ("sources", "evidence")
+        ):
+            raise RagClientError("RAG response fields are invalid or exceed the item limit.")
 
         return RagAnswer(
             answer=str(payload.get("answer", "")),

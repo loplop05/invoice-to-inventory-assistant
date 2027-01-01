@@ -6,15 +6,15 @@ from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
 from typing import Any, Sequence
-from uuid import uuid4
 
 from invoice_app.database import DatabaseSettings, connect
 from invoice_app.invoice_models import InvoiceProposal
+from invoice_app.access import require_permission
+from invoice_app.review_drafts import lock_pending, finish_draft, terminal_path
 
 
 PROJECT_DIR = Path(__file__).resolve().parent.parent
 INBOX_DIR = PROJECT_DIR / "data" / "inbox"
-QUARANTINE_DIR = PROJECT_DIR / "data" / "quarantine"
 
 
 class InvoiceQuarantineError(RuntimeError):
@@ -37,27 +37,29 @@ def quarantine_invoice(
     issues: Sequence[str],
     proposal: InvoiceProposal | None = None,
     settings: DatabaseSettings | None = None,
+    draft_id: str | None = None,
+    draft_version: int | None = None,
 ) -> QuarantineResult:
-    """Move an inbox invoice and log issues without touching inventory tables."""
+    """Record terminal SQL state and a planned path without touching inventory."""
 
-    clean_issues = tuple(issue.strip() for issue in issues if issue.strip())
+    require_permission("review")
+    if draft_id is None:
+        raise InvoiceQuarantineError("Save and load a durable SQL draft before quarantine.")
+    clean_issues = tuple(issue.strip()[:1000] for issue in issues if issue.strip())[:50]
     if not clean_issues:
         raise InvoiceQuarantineError("At least one quarantine issue is required.")
 
     source_file = _safe_inbox_file(source_path)
-    QUARANTINE_DIR.mkdir(parents=True, exist_ok=True)
-    target_file = QUARANTINE_DIR / (
-        f"{source_file.stem}_quarantined_{uuid4().hex[:8]}{source_file.suffix}"
-    )
-
     supplier_name = _optional_text(proposal.supplier_name.value) if proposal else None
     invoice_number = _optional_text(proposal.invoice_number.value) if proposal else None
     invoice_date = _optional_date(proposal.invoice_date.value) if proposal else None
 
     connection = connect(settings)
-    moved = False
     try:
         cursor = connection.cursor()
+        draft = lock_pending(cursor, draft_id, draft_version, path=source_file, proposal=proposal)
+        original_file_name = draft.original_name
+        target_file = Path(terminal_path(draft, "Quarantined"))
         supplier_id = _find_existing_supplier(cursor, supplier_name)
         cursor.execute(
             "INSERT INTO dbo.Invoices "
@@ -83,8 +85,7 @@ def quarantine_invoice(
                 issue[:1000],
             )
 
-        source_file.replace(target_file)
-        moved = True
+        finish_draft(cursor, draft, invoice_id, "Quarantined", str(target_file), issues=clean_issues)
         connection.commit()
         return QuarantineResult(
             invoice_id=invoice_id,
@@ -92,18 +93,14 @@ def quarantine_invoice(
             issue_count=len(clean_issues),
         )
     except Exception as error:
-        connection.rollback()
-        if moved and target_file.exists() and not source_file.exists():
-            try:
-                target_file.replace(source_file)
-            except OSError as move_back_error:
-                raise InvoiceQuarantineError(
-                    "Quarantine failed and the file could not be restored to the inbox."
-                ) from move_back_error
+        try:
+            connection.rollback()
+        except Exception:
+            pass
         if isinstance(error, InvoiceQuarantineError):
             raise
         raise InvoiceQuarantineError(
-            "Quarantine failed; no inventory changes were made."
+            "Quarantine did not return a confirmed result. Reload the SQL draft before retrying; the file remains staged."
         ) from error
     finally:
         connection.close()

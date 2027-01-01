@@ -1,7 +1,10 @@
 """Small fictional fixtures and guards against accidental external work."""
 
 import unittest
-from unittest.mock import patch
+import os
+import sys
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
 
 from invoice_app.document_reader import InvoiceReading, PageReading
 from invoice_app.invoice_models import EvidenceField, InvoiceLineProposal, InvoiceProposal
@@ -23,6 +26,12 @@ class OfflineTestCase(unittest.TestCase):
             )))
         # A developer's ignored .env must not affect tests or expose credentials.
         self.enterContext(patch("invoice_app.invoice_agent.load_dotenv"))
+        self.enterContext(patch("invoice_app.access.load_dotenv"))
+        self.enterContext(patch.dict(os.environ, {"APP_DEPLOYMENT": "local", "APP_LOCAL_PERMISSIONS": "read,review,post", "APP_ENV": "development"}))
+        # Avoid importing Streamlit's runtime under the subprocess/network guards.
+        self.enterContext(patch.dict(sys.modules, {"streamlit": SimpleNamespace(
+            get_option=Mock(return_value="127.0.0.1"),
+        )}))
 
 
 def field(value, *, confidence=1.0):

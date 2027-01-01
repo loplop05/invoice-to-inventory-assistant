@@ -2,9 +2,17 @@
 
 from dataclasses import dataclass
 from pathlib import Path
+import math
 import subprocess
+import tempfile
 
 import pymupdf
+from PIL import Image
+
+from invoice_app.resource_limits import (
+    MAX_FILE_BYTES, MAX_PAGES, MAX_PAGE_PIXELS, MAX_DOCUMENT_PIXELS,
+    MAX_DPI, MAX_PAGE_TEXT, MAX_INVOICE_TEXT,
+)
 
 
 SUPPORTED_EXTENSIONS = {".pdf", ".png", ".jpg", ".jpeg"}
@@ -55,6 +63,7 @@ def _read_page(
 ) -> PageReading:
     """Use the PDF text layer first, then Tesseract when needed."""
     native_text = page.get_text("text", sort=True).strip()
+    _check_text(native_text)
 
     if len(native_text) >= MINIMUM_NATIVE_TEXT_LENGTH:
         return PageReading(
@@ -65,14 +74,17 @@ def _read_page(
 
     try:
         image_bytes = page.get_pixmap(dpi=ocr_dpi).tobytes("png")
-        result = subprocess.run(
-            ["tesseract", "stdin", "stdout", "-l", "eng", "--psm", str(ocr_psm)],
-            input=image_bytes,
-            capture_output=True,
-            check=True,
-            timeout=30,
-        )
-        recognized_text = result.stdout.decode("utf-8", errors="replace").strip()
+        with tempfile.TemporaryFile() as output:
+            subprocess.run(
+                ["tesseract", "stdin", "stdout", "-l", "eng", "--psm", str(ocr_psm)],
+                input=image_bytes, stdout=output, stderr=subprocess.DEVNULL,
+                check=True, timeout=30,
+            )
+            if output.tell() > MAX_PAGE_TEXT * 4:
+                raise DocumentReadError("OCR text exceeds the page limit.")
+            output.seek(0)
+            recognized_text = output.read(MAX_PAGE_TEXT * 4 + 1).decode("utf-8", errors="replace").strip()
+            _check_text(recognized_text)
     except (FileNotFoundError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
         raise DocumentReadError(
             "Tesseract could not read this page. Check that Tesseract and its "
@@ -86,6 +98,54 @@ def _read_page(
     )
 
 
+def _check_text(text):
+    if len(text) > MAX_PAGE_TEXT:
+        raise DocumentReadError("Invoice text exceeds the per-page limit; split the document before uploading.")
+
+
+def _check_file(path):
+    if path.stat().st_size > MAX_FILE_BYTES:
+        raise DocumentReadError("Invoice file exceeds the 25 MB limit.")
+    if path.suffix.lower() != ".pdf":
+        try:
+            with Image.open(path) as image:
+                if image.width * image.height > MAX_PAGE_PIXELS:
+                    raise DocumentReadError("Invoice photo exceeds the pixel limit.")
+        except (Image.DecompressionBombError, Image.DecompressionBombWarning) as error:
+            raise DocumentReadError("Invoice photo exceeds the pixel limit.") from error
+        except (OSError, ValueError) as error:
+            raise DocumentReadError("The invoice photo cannot be opened.") from error
+
+
+def _check_document(document, dpi):
+    if not 1 <= len(document) <= MAX_PAGES:
+        raise DocumentReadError("Invoice must contain between 1 and 20 pages.")
+    pixels = 0
+    decoded_pixels = 0
+    image_count = 0
+    seen_images = set()
+    for page in document:
+        width, height = page.rect.width, page.rect.height
+        if not all(math.isfinite(value) and value > 0 for value in (width, height)):
+            raise DocumentReadError("Invoice page dimensions are invalid.")
+        page_pixels = math.ceil(width * dpi / 72) * math.ceil(height * dpi / 72)
+        if page_pixels > MAX_PAGE_PIXELS:
+            raise DocumentReadError("Invoice page exceeds the render pixel limit.")
+        pixels += page_pixels
+        for image in page.get_images(full=True):
+            # Check embedded resolution as well as the eventual rendered page.
+            image_count += 1
+            if image_count > 200 or image[2] * image[3] > MAX_PAGE_PIXELS:
+                raise DocumentReadError("Embedded invoice images exceed the pixel or count limit.")
+            if image[0] not in seen_images:
+                seen_images.add(image[0])
+                decoded_pixels += image[2] * image[3]
+                if decoded_pixels > MAX_DOCUMENT_PIXELS:
+                    raise DocumentReadError("Embedded invoice images exceed the total pixel limit.")
+    if pixels > MAX_DOCUMENT_PIXELS:
+        raise DocumentReadError("Invoice exceeds the total render pixel limit.")
+
+
 def read_invoice(
     file_path: str | Path,
     *,
@@ -95,8 +155,8 @@ def read_invoice(
     """Read an English PDF or image and return text page by page."""
     path = Path(file_path)
 
-    if ocr_dpi < 1:
-        raise DocumentReadError("OCR resolution must be a positive DPI value.")
+    if type(ocr_dpi) is not int or not 1 <= ocr_dpi <= MAX_DPI:
+        raise DocumentReadError("OCR resolution must be an integer from 1 to 450 DPI.")
     if ocr_psm not in {4, 6}:
         raise DocumentReadError("OCR page mode must be 4 or 6.")
 
@@ -105,6 +165,7 @@ def read_invoice(
 
     if not path.is_file():
         raise DocumentReadError("The saved invoice file could not be found.")
+    _check_file(path)
 
     try:
         document = pymupdf.open(
@@ -116,8 +177,15 @@ def read_invoice(
 
     pages = []
     try:
+        _check_document(document, ocr_dpi)
         for index, page in enumerate(document, start=1):
             pages.append(_read_page(page, index, ocr_dpi, ocr_psm))
+            if len(InvoiceReading(pages).text) > MAX_INVOICE_TEXT:
+                raise DocumentReadError("Invoice exceeds the total text limit.")
+    except DocumentReadError:
+        raise
+    except Exception:
+        raise DocumentReadError("Invoice content could not be read safely.") from None
     finally:
         document.close()
 
@@ -139,8 +207,9 @@ def read_invoice_page(
     path = Path(file_path)
     if path.suffix.lower() not in SUPPORTED_EXTENSIONS or not path.is_file():
         raise DocumentReadError("The saved invoice file cannot be read for OCR retry.")
-    if ocr_dpi < 1 or ocr_psm not in {4, 6}:
+    if type(ocr_dpi) is not int or not 1 <= ocr_dpi <= MAX_DPI or ocr_psm not in {4, 6}:
         raise DocumentReadError("The OCR retry settings are invalid.")
+    _check_file(path)
     try:
         document = pymupdf.open(
             stream=path.read_bytes(),
@@ -149,8 +218,13 @@ def read_invoice_page(
     except Exception as error:
         raise DocumentReadError("This file could not be opened for OCR retry.") from error
     try:
-        if page_number < 1 or page_number > len(document):
+        _check_document(document, ocr_dpi)
+        if type(page_number) is not int or page_number < 1 or page_number > len(document):
             raise DocumentReadError("The requested OCR page is outside this invoice.")
         return _read_page(document[page_number - 1], page_number, ocr_dpi, ocr_psm)
+    except DocumentReadError:
+        raise
+    except Exception:
+        raise DocumentReadError("The invoice page could not be read safely.") from None
     finally:
         document.close()

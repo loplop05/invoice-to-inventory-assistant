@@ -124,6 +124,11 @@ class AgentSettings:
         ):
             if type(getattr(self, name)) is not int or getattr(self, name) < 1:
                 raise InvoiceAgentError(f"{name} must be a positive integer.")
+        ceilings = {"max_tool_rounds": 8, "max_tool_output_chars": 20_000,
+                    "max_output_tokens": 8_000, "max_model_calls": 10, "max_tool_calls": 16}
+        for name, ceiling in ceilings.items():
+            if getattr(self, name) > ceiling:
+                raise InvoiceAgentError(f"{name} exceeds the hard resource ceiling ({ceiling}).")
 
     @classmethod
     def from_environment(cls) -> "AgentSettings":
@@ -231,6 +236,9 @@ class OpenAIInvoiceAgent:
     ) -> AgentRun:
         if not invoice_text.strip():
             raise InvoiceAgentError("The invoice has no readable text to extract.")
+        from invoice_app.resource_limits import MAX_INVOICE_TEXT, MAX_REQUEST_CHARS
+        if len(invoice_text) > MAX_INVOICE_TEXT:
+            raise InvoiceAgentError("Invoice text exceeds the request limit.")
 
         input_items: list[dict[str, Any]] = [
             {"role": "user", "content": invoice_text}
@@ -241,6 +249,8 @@ class OpenAIInvoiceAgent:
 
         for tool_round in range(self.settings.max_tool_rounds + 1):
             while True:
+                if len(json.dumps(input_items, ensure_ascii=False)) > MAX_REQUEST_CHARS:
+                    raise InvoiceAgentError("Invoice conversation exceeds the request limit.")
                 if usage["model_calls"] >= self.settings.max_model_calls:
                     raise InvoiceAgentError("Invoice extraction reached its total model-call limit.")
                 usage["model_calls"] += 1
@@ -312,7 +322,7 @@ class OpenAIInvoiceAgent:
                             record = ToolCallRecord(
                                 name=name,
                                 arguments=arguments,
-                                result=result,
+                                result=json.loads(result_text) if not isinstance(result, str) else result_text,
                                 started_at=tool_started_at,
                                 completed_at=_utc_timestamp(),
                             )
@@ -323,7 +333,7 @@ class OpenAIInvoiceAgent:
                             record = ToolCallRecord(
                                 name=name,
                                 arguments=arguments,
-                                error=str(error),
+                                error="Approved tool failed.",
                                 started_at=tool_started_at,
                                 completed_at=_utc_timestamp(),
                             )
@@ -388,9 +398,12 @@ def _utc_timestamp() -> str:
 
 
 def _parse_arguments(arguments: str) -> dict[str, Any]:
+    from invoice_app.resource_limits import MAX_TOOL_ARGUMENT_CHARS
+    if not isinstance(arguments, str) or len(arguments) > MAX_TOOL_ARGUMENT_CHARS:
+        raise InvoiceAgentError("Tool arguments exceed the request limit.")
     try:
         parsed = json.loads(arguments or "{}")
-    except json.JSONDecodeError as error:
+    except (json.JSONDecodeError, RecursionError) as error:
         raise InvoiceAgentError("The model returned invalid tool arguments.") from error
     if not isinstance(parsed, dict):
         raise InvoiceAgentError("Tool arguments must be a JSON object.")
@@ -420,4 +433,6 @@ def _tool_result_text(result: Any, max_chars: int) -> str:
         text = result
     else:
         text = json.dumps(result, ensure_ascii=False, default=str)
-    return text[:max_chars]
+    if len(text) > max_chars:
+        raise InvoiceAgentError("Tool output exceeds the resource limit.")
+    return text

@@ -1,4 +1,5 @@
 from datetime import datetime, timezone
+from dataclasses import replace
 from decimal import Decimal, InvalidOperation
 from hashlib import sha256
 from pathlib import Path
@@ -8,13 +9,18 @@ from uuid import uuid4
 import streamlit as st
 
 from invoice_app.agent_tools import build_invoice_agent, check_invoice_catalog
+from invoice_app.access import AccessDenied, require_permission
+from invoice_app.review_drafts import (
+    DraftError, TERMINAL, create_draft, save_draft, load_draft, list_drafts,
+    restore_snapshot, reconcile_draft, unregistered_inbox_files, reserve_ocr_retry,
+)
+from invoice_app.resource_limits import MAX_FILE_BYTES
 from invoice_app.document_reader import DocumentReadError, InvoiceReading, read_invoice
 from invoice_app.invoice_agent import AgentRun, InvoiceAgentError
 from invoice_app.invoice_models import EvidenceField, InvoiceApproval, InvoiceLineProposal, InvoiceProposal
-from invoice_app.invoice_posting import InvoicePostingError
 from invoice_app.invoice_workflow import (
     InvoiceWorkflowError, WorkflowResult, process_extracted_invoice,
-    quarantine_extracted_invoice, quarantine_failed_upload,
+    quarantine_extracted_invoice, quarantine_failed_upload, restored_result,
 )
 from invoice_app.inventory_views import (
     InventoryViewError, load_inventory, load_invoice_details,
@@ -28,10 +34,15 @@ st.set_page_config(
     layout="wide",
 )
 
+try:
+    require_permission("read")
+except AccessDenied as error:
+    st.error(str(error))
+    st.stop()
+
 
 PROJECT_DIR = Path(__file__).resolve().parent
 INBOX_DIR = PROJECT_DIR / "data" / "inbox"
-MAX_FILE_SIZE_BYTES = 25 * 1024 * 1024
 ALLOWED_EXTENSIONS = {".pdf", ".png", ".jpg", ".jpeg"}
 
 
@@ -46,7 +57,83 @@ def _add_event(draft: dict, title: str, source: str, status: str, details: objec
         "title": title, "source": source, "status": status, "details": details,
         "started_at": started_at or now, "completed_at": completed_at or now,
     })
+    draft["events"] = draft["events"][-100:]
     st.session_state["invoice_draft"] = draft
+
+
+def _save_review(draft: dict) -> bool:
+    try:
+        saved = save_draft(
+            draft["draft_id"], draft["draft_version"], reading=draft.get("reading"),
+            agent_run=draft.get("agent_run"), selected_products=draft["selected_products"],
+            new_product_lines=draft["new_product_lines"],
+            model_name=draft["extraction_agent"].settings.model if draft.get("extraction_agent") else None,
+        )
+        draft["draft_version"], draft["persistence_error"] = saved.version, None
+        return True
+    except (DraftError, AccessDenied) as error:
+        draft["persistence_error"] = str(error)
+        return False
+
+
+def _resume_review(draft_id: str) -> None:
+    saved = load_draft(draft_id)
+    reading, run, selected, new_lines = restore_snapshot(saved.snapshot)
+    draft = {
+        "draft_id": saved.draft_id, "draft_version": saved.version,
+        "signature": saved.source_hash, "file_key": saved.draft_id,
+        "original_name": saved.original_name, "stored_name": Path(saved.source_path).name,
+        "stored_path": saved.source_path, "reading": reading, "agent_run": run,
+        "read_error": None, "agent_error": None, "workflow_result": None,
+        "workflow_error": None, "events": [], "lookup_errors": [], "match_results": {},
+        "selected_products": selected, "selected_product_details": {},
+        "new_product_lines": list(new_lines), "catalog_search_results": {},
+        "supplier_id": None, "duplicate_result": None, "posting_in_progress": False,
+    }
+    st.session_state["invoice_draft"] = draft
+    if saved.status in TERMINAL:
+        draft["workflow_result"] = restored_result(saved)
+    elif run is not None:
+        _catalog_checks(draft, run.proposal)
+    _add_event(draft, "Restored saved draft", "SQL Server", saved.status,
+               {"draft_id": saved.draft_id, "version": saved.version})
+
+
+def _render_saved_reviews() -> None:
+    with st.expander("Saved reviews and recovery"):
+        try:
+            unsaved = bool((st.session_state.get("invoice_draft") or {}).get("persistence_error"))
+            pending = list_drafts()
+            if pending:
+                by_id = {draft.draft_id: draft for draft in pending}
+                chosen = st.selectbox("Saved review", list(by_id),
+                                      format_func=lambda key: f"{by_id[key].original_name} · {by_id[key].status} · {key[:8]}")
+                if st.button("Open saved review", disabled=unsaved):
+                    _resume_review(chosen)
+                    st.rerun()
+            else:
+                st.caption("No pending reviews are saved.")
+            recovering = list_drafts(recovery=True)
+            st.caption(f"{len(recovering)} terminal draft(s) need file or history recovery (up to 100 shown).")
+            if recovering and st.button("Retry file and history recovery"):
+                require_permission("review")
+                for saved in recovering:
+                    warnings = reconcile_draft(saved.draft_id)
+                    for warning in warnings:
+                        st.warning(f"{saved.original_name}: {warning}")
+                st.success("Recovery pass finished. SQL inventory actions were not repeated.")
+            if st.button("Find unregistered inbox uploads"):
+                st.session_state["orphan_uploads"] = [str(path) for path in unregistered_inbox_files()]
+            orphans = st.session_state.get("orphan_uploads", [])
+            if orphans:
+                orphan = st.selectbox("Preserved inbox file", orphans, format_func=lambda path: Path(path).name)
+                if st.button("Register preserved upload for review", disabled=unsaved):
+                    saved = create_draft(orphan, Path(orphan).name)
+                    _resume_review(saved.draft_id)
+                    st.session_state.pop("orphan_uploads", None)
+                    st.rerun()
+        except (DraftError, AccessDenied) as error:
+            st.warning(str(error))
 
 
 def _record_agent_tool_events(draft: dict, run: AgentRun | InvoiceAgentError) -> None:
@@ -113,13 +200,28 @@ def _catalog_checks(draft: dict, proposal: InvoiceProposal) -> None:
             started_at=call["started_at"], completed_at=call["completed_at"],
         )
     draft.update(result)
-    st.session_state["invoice_draft"] = draft
 
 
 def _extract_draft(draft: dict) -> AgentRun:
     """Keep one invoice-bound agent, including its OCR outcomes, on review retry."""
+    require_permission("review")
+    if draft.get("draft_id"):
+        saved = load_draft(draft["draft_id"])
+        if saved.status in TERMINAL or saved.version != draft["draft_version"]:
+            raise InvoiceAgentError("The saved draft changed or completed. Reload the SQL outcome before extraction.")
     if draft.get("extraction_agent") is None:
         draft["extraction_agent"] = build_invoice_agent(draft["stored_path"], draft["reading"])
+        tool = draft["extraction_agent"].tools.get("read_invoice_text")
+        if tool is not None and draft.get("draft_id"):
+            def read_page(arguments):
+                # Validate narrow arguments before reserving the durable page budget.
+                if set(arguments) != {"page_number"}:
+                    raise DraftError("OCR accepts only a page number.")
+                draft["draft_version"] = reserve_ocr_retry(
+                    draft["draft_id"], draft["draft_version"], arguments["page_number"],
+                )
+                return tool.handler(arguments)
+            draft["extraction_agent"].tools["read_invoice_text"] = replace(tool, handler=read_page)
     try:
         return draft["extraction_agent"].extract(draft["reading"].text)
     except InvoiceAgentError as error:
@@ -129,16 +231,33 @@ def _extract_draft(draft: dict) -> AgentRun:
 
 
 def _start_invoice_review(uploaded_file, content: bytes, signature: str) -> None:
+    require_permission("review")
+    if len(content) > MAX_FILE_BYTES:
+        st.error("This file is larger than 25 MB. Choose a smaller invoice file.")
+        return
     original_name = Path(uploaded_file.name.replace("\\", "/")).name
     safe_name = re.sub(r"[^A-Za-z0-9._-]+", "_", original_name).strip("._") or "invoice"
     if Path(safe_name).suffix.lower() not in ALLOWED_EXTENSIONS:
         st.error("This file type is not supported.")
         return
+    safe_name = Path(safe_name).stem[:80] + Path(safe_name).suffix.lower()
     INBOX_DIR.mkdir(parents=True, exist_ok=True)
-    stored_name = f"{datetime.now(timezone.utc).strftime('%Y%m%d_%H%M%S')}_{uuid4().hex[:8]}_{safe_name}"
+    stored_name = f"{datetime.now(timezone.utc).strftime('%Y%m%d_%H%M%S')}_{uuid4().hex}_{safe_name}"
     stored_path = INBOX_DIR / stored_name
-    stored_path.write_bytes(content)
+    try:
+        with stored_path.open("xb") as saved_file:
+            saved_file.write(content)
+    except OSError:
+        st.error("The upload could not be saved. Check inbox permissions and disk space.")
+        return
+    try:
+        saved = create_draft(stored_path, original_name)
+    except DraftError as error:
+        st.error(str(error))
+        st.caption("The upload is preserved in the inbox. Use inbox recovery after SQL is available.")
+        return
     draft = {
+        "draft_id": saved.draft_id, "draft_version": saved.version,
         "signature": signature, "file_key": uuid4().hex[:10],
         "original_name": uploaded_file.name, "stored_name": stored_name,
         "stored_path": str(stored_path), "reading": None, "read_error": None,
@@ -157,6 +276,8 @@ def _start_invoice_review(uploaded_file, content: bytes, signature: str) -> None
         with st.spinner("Reading invoice pages…"):
             reading = read_invoice(stored_path)
         draft["reading"] = reading
+        if not _save_review(draft):
+            return
         _add_event(draft, "Read invoice text", "Document reader response", "Completed",
                    {"methods": list(reading.methods_used), "pages": len(reading.pages),
                     "unreadable_pages": list(reading.unreadable_pages)},
@@ -173,6 +294,8 @@ def _start_invoice_review(uploaded_file, content: bytes, signature: str) -> None
         with st.spinner("Extracting invoice fields…"):
             agent_run = _extract_draft(draft)
         draft["agent_run"] = agent_run
+        if not _save_review(draft):
+            return
         _add_event(draft, "Extract invoice fields", "OpenAI Responses API response", "Completed",
                    {"response_id": agent_run.response_id, "tool_calls": len(agent_run.tool_calls), "usage": agent_run.usage,
                     "validation_issues": list(agent_run.validation_issues)},
@@ -191,7 +314,8 @@ def _quarantine_failed_draft(draft: dict, issue: str) -> None:
     started = _utc_now()
     try:
         result = quarantine_failed_upload(
-            draft["stored_path"], original_file_name=draft["original_name"], issue=issue
+            draft["stored_path"], original_file_name=draft["original_name"], issue=issue,
+            draft_id=draft["draft_id"], draft_version=draft["draft_version"],
         )
         draft["workflow_result"] = result
         _add_event(draft, "Quarantine unreadable invoice", "Quarantine workflow response",
@@ -204,6 +328,9 @@ def _quarantine_failed_draft(draft: dict, issue: str) -> None:
 
 
 def _retry_extraction(draft: dict) -> None:
+    require_permission("review")
+    if draft.get("persistence_error"):
+        return
     reading = draft.get("reading")
     if reading is None or not Path(draft["stored_path"]).is_file():
         st.error("The invoice file is no longer available in the inbox. Upload it again to retry.")
@@ -214,6 +341,8 @@ def _retry_extraction(draft: dict) -> None:
             run = _extract_draft(draft)
         _reset_line_choices(draft, "A new extraction proposal replaced the previous line set.")
         draft["agent_run"], draft["agent_error"], draft["lookup_errors"] = run, None, []
+        if not _save_review(draft):
+            return
         _add_event(draft, "Retry invoice extraction", "OpenAI Responses API response", "Completed",
                    {"response_id": run.response_id, "tool_calls": len(run.tool_calls), "usage": run.usage,
                     "validation_issues": list(run.validation_issues)},
@@ -240,6 +369,17 @@ def _reset_line_choices(draft: dict, reason: str) -> None:
 
 
 def _retry_failed_upload(draft: dict) -> None:
+    require_permission("review")
+    if draft.get("persistence_error"):
+        return
+    saved = load_draft(draft["draft_id"])
+    if saved.status in TERMINAL or saved.version != draft["draft_version"]:
+        _resume_review(draft["draft_id"])
+        return
+    if draft.get("agent_run") is not None:
+        # A database/file failure never turns a saved proposal into another paid extraction.
+        _resume_review(draft["draft_id"])
+        return
     path = Path(draft["stored_path"])
     if not path.is_file():
         st.error("The invoice file is no longer available in the inbox. Upload it again to retry.")
@@ -252,6 +392,8 @@ def _retry_failed_upload(draft: dict) -> None:
         with st.spinner("Retrying invoice reading…"):
             reading = read_invoice(path)
         draft["reading"] = reading
+        if not _save_review(draft):
+            return
         _add_event(
             draft, "Retry invoice reading", "Document reader response", "Completed",
             {"methods": list(reading.methods_used), "pages": len(reading.pages),
@@ -271,6 +413,8 @@ def _retry_failed_upload(draft: dict) -> None:
             run = _extract_draft(draft)
         _reset_line_choices(draft, "A retried extraction replaced the previous proposal.")
         draft["agent_run"] = run
+        if not _save_review(draft):
+            return
         draft["lookup_errors"] = []
         _add_event(
             draft, "Retry invoice extraction", "OpenAI Responses API response", "Completed",
@@ -295,6 +439,7 @@ def _retry_catalog_checks(draft: dict) -> None:
 
 
 def _resolve_line(draft: dict, number: int, product: dict) -> None:
+    require_permission("review")
     product_id = int(product["Product ID"])
     draft["selected_products"][number] = product_id
     draft["selected_product_details"][number] = product
@@ -302,12 +447,15 @@ def _resolve_line(draft: dict, number: int, product: dict) -> None:
     _add_event(draft, f"Line {number}: catalog item selected", "Reviewer action", "Recorded",
                {"product_id": product_id, "internal_sku": product["Internal SKU"],
                 "product_name": product["Product"]})
+    _save_review(draft)
 
 
 def _render_line_mapping(draft: dict, item: InvoiceLineProposal, match: dict) -> None:
     number = item.line_number
     key = f"{draft['file_key']}_{number}"
     manual = draft["selected_product_details"].get(number)
+    if manual is None and number in draft["selected_products"]:
+        manual = {"Product": f"Saved product ID {draft['selected_products'][number]}", "Internal SKU": "Rechecked on approval"}
     create_new = number in draft["new_product_lines"]
 
     if manual:
@@ -418,17 +566,21 @@ def _render_line_mapping(draft: dict, item: InvoiceLineProposal, match: dict) ->
         st.caption("No exact code or name match was returned. Map an existing item or create one from this description.")
         if st.button("Create new product on approval", key=f"create_new_{key}",
                      icon=":material/add:"):
+            require_permission("review")
             draft["new_product_lines"].append(number)
             _add_event(draft, f"Line {number}: new product requested", "Reviewer action", "Recorded",
                        {"invoice_description": _field_text(item.product_name)})
+            _save_review(draft)
             st.rerun()
     if manual or create_new:
         if st.button("Clear reviewer choice", key=f"clear_choice_{key}"):
+            require_permission("review")
             draft["selected_products"].pop(number, None)
             draft["selected_product_details"].pop(number, None)
             draft["new_product_lines"] = [n for n in draft["new_product_lines"] if n != number]
             _add_event(draft, f"Line {number}: reviewer choice cleared",
                        "Reviewer action", "Recorded", {})
+            _save_review(draft)
             st.rerun()
 
 
@@ -438,6 +590,8 @@ def _render_line_review(draft: dict, run: AgentRun) -> None:
     for item in proposal.items:
         match = draft["match_results"].get(item.line_number, {})
         selected = draft["selected_product_details"].get(item.line_number)
+        if selected is None and item.line_number in draft["selected_products"]:
+            selected = {"Product": f"Saved product ID {draft['selected_products'][item.line_number]}", "Internal SKU": "Rechecked on approval"}
         new_product = item.line_number in draft["new_product_lines"]
         if selected:
             suggested, status = f"{selected['Product']} · {selected['Internal SKU']} (reviewer selection)", "Reviewer selected"
@@ -510,7 +664,7 @@ def _render_line_review(draft: dict, run: AgentRun) -> None:
 
 
 def _draft_posting_ready(draft: dict, run: AgentRun) -> bool:
-    if (run.validation_issues or draft["lookup_errors"] or draft["posting_in_progress"]
+    if (draft.get("persistence_error") or run.validation_issues or draft["lookup_errors"] or draft["posting_in_progress"]
             or not Path(draft["stored_path"]).is_file()):
         return False
     if (draft.get("duplicate_result") or {}).get("is_duplicate"):
@@ -530,6 +684,9 @@ def _draft_posting_ready(draft: dict, run: AgentRun) -> bool:
 
 
 def _approve_invoice(draft: dict, *, record_duplicate: bool = False) -> None:
+    require_permission("post")
+    if draft.get("persistence_error"):
+        return
     if draft.get("posting_in_progress") or draft.get("workflow_result") is not None:
         return
     run = draft.get("agent_run")
@@ -541,7 +698,6 @@ def _approve_invoice(draft: dict, *, record_duplicate: bool = False) -> None:
         return
     started = _utc_now()
     draft["posting_in_progress"] = True
-    st.session_state["invoice_draft"] = draft
     try:
         with st.spinner("Posting the approved invoice in one SQL transaction…"):
             result = process_extracted_invoice(
@@ -550,6 +706,7 @@ def _approve_invoice(draft: dict, *, record_duplicate: bool = False) -> None:
                     approved=True, selected_products=dict(draft["selected_products"]),
                     create_new_line_numbers=tuple(draft["new_product_lines"]),
                 ),
+                draft_id=draft["draft_id"], draft_version=draft["draft_version"],
             )
         draft["workflow_result"], draft["workflow_error"] = result, None
         _add_event(draft, "Approve and post invoice", "Invoice workflow response", result.status,
@@ -570,35 +727,18 @@ def _approve_invoice(draft: dict, *, record_duplicate: bool = False) -> None:
                 draft["posted_details_error"] = str(error)
                 _add_event(draft, "Load committed invoice details", "SQL Server response",
                            "Failed", str(error))
-    except (InvoiceWorkflowError, InvoicePostingError) as error:
+    except InvoiceWorkflowError as error:
         draft["workflow_error"] = str(error)
-        completed_result = getattr(error, "result", None)
-        if completed_result is not None:
-            draft["workflow_result"] = completed_result
-            _add_event(
-                draft, "Approve and post invoice", "Invoice workflow response",
-                completed_result.status,
-                {"invoice_id": completed_result.invoice_id,
-                 "line_count": completed_result.line_count,
-                 "created_internal_skus": list(completed_result.created_internal_skus),
-                 "run_history_error": str(error)},
-                started_at=started, completed_at=_utc_now(),
-            )
-            if completed_result.invoice_id is not None:
-                try:
-                    lines, issues = load_invoice_details(completed_result.invoice_id)
-                    draft["posted_lines"], draft["posted_issues"] = lines, issues
-                except InventoryViewError as detail_error:
-                    draft["posted_details_error"] = str(detail_error)
-        else:
-            _add_event(draft, "Approve and post invoice", "Invoice workflow response", "Failed",
-                       str(error), started_at=started, completed_at=_utc_now())
+        _add_event(draft, "Approve and post invoice", "Invoice workflow response", "Unconfirmed",
+                   str(error), started_at=started, completed_at=_utc_now())
     finally:
         draft["posting_in_progress"] = False
-        st.session_state["invoice_draft"] = draft
 
 
 def _quarantine_draft(draft: dict, reason: str) -> None:
+    require_permission("review")
+    if draft.get("persistence_error"):
+        return
     run = draft.get("agent_run")
     if run is None:
         return
@@ -606,7 +746,7 @@ def _quarantine_draft(draft: dict, reason: str) -> None:
     try:
         result = quarantine_extracted_invoice(
             draft["stored_path"], original_file_name=draft["original_name"],
-            agent_run=run, issue=reason,
+            agent_run=run, issue=reason, draft_id=draft["draft_id"], draft_version=draft["draft_version"],
         )
         draft["workflow_result"] = result
         _add_event(draft, "Quarantine whole invoice", "Quarantine workflow response",
@@ -614,20 +754,8 @@ def _quarantine_draft(draft: dict, reason: str) -> None:
                    started_at=started, completed_at=_utc_now())
     except InvoiceWorkflowError as error:
         draft["workflow_error"] = str(error)
-        completed_result = getattr(error, "result", None)
-        if completed_result is not None:
-            draft["workflow_result"] = completed_result
-            _add_event(
-                draft, "Quarantine whole invoice", "Quarantine workflow response",
-                completed_result.status,
-                {"invoice_id": completed_result.invoice_id,
-                 "issue_count": len(completed_result.issues),
-                 "run_history_error": str(error)},
-                started_at=started, completed_at=_utc_now(),
-            )
-        else:
-            _add_event(draft, "Quarantine whole invoice", "Quarantine workflow response",
-                       "Failed", str(error), started_at=started, completed_at=_utc_now())
+        _add_event(draft, "Quarantine whole invoice", "Quarantine workflow response",
+                   "Unconfirmed", str(error), started_at=started, completed_at=_utc_now())
 
 
 def _render_timeline(draft: dict) -> None:
@@ -674,6 +802,9 @@ def _render_source_text(reading: InvoiceReading | None) -> None:
 
 def _render_posting_result(draft: dict) -> None:
     result: WorkflowResult | None = draft.get("workflow_result")
+    if result:
+        for warning in result.reconciliation_warnings:
+            st.warning(warning)
     if result is None:
         if draft.get("workflow_error"):
             st.error(f"The backend did not return a confirmed workflow result: {draft['workflow_error']}")
@@ -705,6 +836,7 @@ def _render_posting_result(draft: dict) -> None:
 def _render_workbench(draft: dict | None) -> None:
     st.title("Invoice Agent Workbench", icon=":material/receipt_long:")
     st.caption("Review extracted evidence and catalog decisions before inventory changes are approved.")
+    _render_saved_reviews()
 
     with st.container(border=True):
         st.subheader("Upload invoice")
@@ -733,7 +865,7 @@ def _render_workbench(draft: dict | None) -> None:
                 and draft.get("workflow_result") is None
                 and Path(draft["stored_path"]).is_file()
             )
-            if len(content) > MAX_FILE_SIZE_BYTES:
+            if len(content) > MAX_FILE_BYTES:
                 st.error("This file is larger than 25 MB. Choose a smaller invoice file.")
             elif active and not same_file_open and not retry_same_failed_file:
                 st.warning("Finish or quarantine the invoice already open before starting another.")
@@ -759,6 +891,20 @@ def _render_workbench(draft: dict | None) -> None:
 
     with st.container(border=True):
         st.caption(f"Reviewing **{draft['original_name']}** · {draft['stored_name']}")
+        if draft.get("persistence_error"):
+            st.error(f"Review changes are not saved: {draft['persistence_error']}")
+            if st.button("Retry saving review without extraction"):
+                if _save_review(draft):
+                    if draft.get("agent_run"):
+                        _catalog_checks(draft, draft["agent_run"].proposal)
+                st.rerun()
+            st.caption("Reloading uses the last SQL snapshot and discards unsaved changes in this view.")
+            if st.button("Reload last saved review"):
+                _resume_review(draft["draft_id"])
+                st.rerun()
+        if draft.get("workflow_error") and st.button("Reload saved SQL outcome"):
+            _resume_review(draft["draft_id"])
+            st.rerun()
         _render_posting_result(draft)
         if draft.get("read_error"):
             st.error(f"Invoice text could not be read: {draft['read_error']}")
@@ -768,6 +914,10 @@ def _render_workbench(draft: dict | None) -> None:
         run: AgentRun | None = draft.get("agent_run")
         reading: InvoiceReading | None = draft.get("reading")
         if run is None:
+            if draft.get("workflow_result") is None and not draft.get("persistence_error"):
+                if st.button("Read and extract saved upload", key="extract_saved_upload"):
+                    _retry_failed_upload(draft)
+                    st.rerun()
             if draft.get("workflow_error"):
                 st.caption("The file remains in the inbox because quarantine did not complete.")
                 if uploaded is None and st.button(
@@ -777,6 +927,11 @@ def _render_workbench(draft: dict | None) -> None:
                 ):
                     _retry_failed_upload(draft)
                     st.rerun()
+            _render_source_text(reading)
+            _render_timeline(draft)
+            return
+
+        if draft.get("workflow_result") is not None:
             _render_source_text(reading)
             _render_timeline(draft)
             return
@@ -884,7 +1039,7 @@ with st.sidebar:
         "3. Resolve unmatched lines\n"
         "4. Approve before inventory is updated"
     )
-    st.caption("A review draft is held in this browser session until it is posted or quarantined.")
+    st.caption("Reviews and mapping choices are saved in SQL Server. Use Saved reviews after a restart.")
 
 workbench_tab, inventory_tab, history_tab = st.tabs(
     ["Workbench", "Inventory", "Invoice history"], on_change="rerun"

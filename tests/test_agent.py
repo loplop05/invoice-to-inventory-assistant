@@ -108,7 +108,7 @@ class AgentTests(OfflineTestCase):
             response(calls=[tool_call()]), response(draft=proposal()),
         ], tools=(self.lookup(Mock(side_effect=RuntimeError("fake lookup failure"))),))
         run = agent.extract("Fictional invoice")
-        self.assertEqual(run.tool_calls[0].error, "fake lookup failure")
+        self.assertEqual(run.tool_calls[0].error, "Approved tool failed.")
         self.assertIsNotNone(run.tool_calls[0].started_at)
         output = parse.call_args.kwargs["input"][-1]
         self.assertEqual(output["type"], "function_call_output")
@@ -159,7 +159,7 @@ class AgentTests(OfflineTestCase):
             agent.extract("Fictional invoice")
         handler.assert_called_once()
         self.assertEqual(parse.call_count, 2)
-        self.assertEqual([call.error for call in caught.exception.tool_calls], ["genuine fake failure"] * 2)
+        self.assertEqual([call.error for call in caught.exception.tool_calls], ["Approved tool failed."] * 2)
 
     def test_model_call_cap_includes_the_failed_request_and_retry(self):
         agent, parse = self.make_agent([

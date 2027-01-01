@@ -15,6 +15,8 @@ from invoice_app.invoice_models import (
     validate_invoice_approval, validate_invoice_proposal,
 )
 from invoice_app.source_validation import validate_source_file
+from invoice_app.access import require_permission
+from invoice_app.review_drafts import lock_pending, finish_draft, terminal_path
 
 
 class InvoicePostingError(RuntimeError):
@@ -39,12 +41,18 @@ def post_invoice(
     stored_file_path: str,
     settings: DatabaseSettings | None = None,
     approval: InvoiceApproval | None = None,
+    draft_id: str | None = None,
+    draft_version: int | None = None,
 ) -> PostingResult:
     """Post a complete valid invoice, or roll back every database change."""
 
+    require_permission("post")
+    require_permission("review")
     approval_issues = validate_invoice_approval(proposal, approval)
     if approval_issues:
         raise InvoicePostingError("; ".join(approval_issues))
+    if draft_id is None:
+        raise InvoicePostingError("Save and load a durable SQL review draft before posting.")
     # Snapshot reviewer choices before reading the source or opening SQL.
     selected_products = dict(approval.selected_products)
     create_new_lines = set(approval.create_new_line_numbers)
@@ -62,6 +70,10 @@ def post_invoice(
     connection = connect(settings)
     try:
         cursor = connection.cursor()
+        draft = lock_pending(cursor, draft_id, draft_version, path=stored_file_path,
+                             proposal=proposal, approval=approval)
+        original_file_name = draft.original_name
+        stored_file_path = terminal_path(draft, "Processed")
         supplier_id = _get_or_create_supplier(cursor, supplier_name)
         duplicate = _find_duplicate(cursor, supplier_id, invoice_number)
         if duplicate is not None:
@@ -75,6 +87,7 @@ def post_invoice(
                 stored_file_path=stored_file_path,
                 duplicate_of_invoice_id=duplicate[0],
             )
+            finish_draft(cursor, draft, duplicate_id, "Duplicate", stored_file_path, duplicate_of_invoice_id=duplicate[0])
             connection.commit()
             return PostingResult(
                 invoice_id=duplicate_id,
@@ -154,6 +167,8 @@ def post_invoice(
         if cursor.rowcount != 1:
             raise InvoicePostingError(f"Invoice {invoice_id} could not be marked processed.")
 
+        finish_draft(cursor, draft, invoice_id, "Processed", stored_file_path,
+                     line_count=len(proposal.items), created_internal_skus=tuple(created_skus))
         connection.commit()
         return PostingResult(
             invoice_id=invoice_id,
@@ -163,11 +178,14 @@ def post_invoice(
             created_internal_skus=tuple(created_skus),
         )
     except Exception as error:
-        connection.rollback()
+        try:
+            connection.rollback()
+        except Exception:
+            pass
         if isinstance(error, InvoicePostingError):
             raise
         raise InvoicePostingError(
-            "Invoice posting failed; the transaction was rolled back."
+            "Posting did not return a confirmed result. Reload the SQL draft before retrying; the file remains staged."
         ) from error
     finally:
         connection.close()

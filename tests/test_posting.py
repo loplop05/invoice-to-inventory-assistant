@@ -5,6 +5,7 @@ These checks cannot prove SQL Server lock, constraint, or rollback behavior.
 
 from decimal import Decimal
 from unittest.mock import MagicMock, patch
+from types import SimpleNamespace
 
 from invoice_app import inventory_lookup, invoice_posting as posting
 from invoice_app.database import DatabaseSettings, connect
@@ -24,6 +25,11 @@ class PostingTests(OfflineTestCase):
         self.cursor.fetchall.return_value = [(5, "EXISTING-5")]
         self.connect = self.enterContext(patch("invoice_app.invoice_posting.connect", return_value=self.connection))
         self.source_check = self.enterContext(patch("invoice_app.invoice_posting.validate_source_file", return_value=[]))
+        self.draft_lock = self.enterContext(patch.object(posting, "lock_pending", return_value=SimpleNamespace(
+            original_name="fictional.pdf",
+        )))
+        self.finish_draft = self.enterContext(patch.object(posting, "finish_draft"))
+        self.enterContext(patch.object(posting, "terminal_path", return_value="offline/processed.pdf"))
 
     def post(self, draft=None, **choices):
         if "create_new_line_numbers" in choices:
@@ -31,6 +37,7 @@ class PostingTests(OfflineTestCase):
         return posting.post_invoice(
             draft or proposal(), original_file_name="fictional.pdf",
             stored_file_path="fictional.pdf", approval=InvoiceApproval(approved=True, **choices),
+            draft_id="00000000-0000-0000-0000-000000000004", draft_version=1,
         )
 
     def statements(self):
@@ -66,6 +73,7 @@ class PostingTests(OfflineTestCase):
         self.assertIn("SET Status = N'Processed'", statements[-1][0])
         self.assertTrue(all("SellingPrice" not in args[0] for args in statements))
         self.connection.commit.assert_called_once_with()
+        self.finish_draft.assert_called_once()
         self.connection.rollback.assert_not_called()
         self.connection.close.assert_called_once_with()
         self.assertEqual(self.connection.mock_calls[-2][0], "commit")
@@ -165,7 +173,7 @@ class PostingTests(OfflineTestCase):
             return self.cursor
 
         self.cursor.execute.side_effect = execute
-        with self.assertRaisesRegex(posting.InvoicePostingError, "rolled back"):
+        with self.assertRaisesRegex(posting.InvoicePostingError, "confirmed result"):
             self.post(draft)
         self.assertEqual(line_inserts, 2)
         self.assertTrue(any("INSERT INTO dbo.SupplierProductCodes" in args[0] for args in self.statements()))

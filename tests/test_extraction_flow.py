@@ -32,6 +32,7 @@ def workbench_functions(**overrides):
         datetime=datetime, timezone=timezone, AgentRun=AgentRun, InvoiceAgentError=InvoiceAgentError,
         InvoiceProposal=InvoiceProposal, build_invoice_agent=build_invoice_agent,
         check_invoice_catalog=check_invoice_catalog, st=SimpleNamespace(session_state={}),
+        require_permission=Mock(),
     )
     namespace.update(overrides)
     exec(compile(functions, str(path), "exec"), namespace)
@@ -92,7 +93,7 @@ class CompositionTests(OfflineTestCase):
         with patch("invoice_app.rag_client.RagClient.ask", side_effect=RagClientError("offline unavailable")):
             run = self.make_agent(client, advisory=RAG_ON).extract("Fictional evidence")
         self.assertIsNone(run.tool_calls[0].result)
-        self.assertEqual(run.tool_calls[0].error, "offline unavailable")
+        self.assertEqual(run.tool_calls[0].error, "Approved tool failed.")
         self.assertEqual(run.validation_issues, ())
 
     def test_invalid_advisory_configuration_has_a_terminal_extraction_error(self):
@@ -132,7 +133,7 @@ class CompositionTests(OfflineTestCase):
                 functions["_extract_draft"](draft)
         retry.assert_called_once()
         self.assertEqual(len(draft["events"]), 3)
-        self.assertEqual(draft["events"][0]["details"]["error"], "fake OCR error")
+        self.assertEqual(draft["events"][0]["details"]["error"], "Approved tool failed.")
         self.assertTrue(draft["events"][1]["details"]["cached"])
         self.assertEqual(draft["events"][2]["details"]["model_calls"], 2)
 
