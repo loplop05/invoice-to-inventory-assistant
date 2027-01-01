@@ -170,7 +170,6 @@ def _render_line_mapping(draft: ReviewState, item: InvoiceLineProposal, match: P
                 "Barcode": product.barcode or "—",
             } for product in match.candidates],
             hide_index=True, width="stretch",
-            alt=f"Catalog candidates returned for invoice line {number}",
         )
     for error in match.lookup_errors:
         st.error(error)
@@ -267,7 +266,6 @@ def _render_line_review(draft: ReviewState, run: AgentRun) -> None:
 
     st.dataframe(
         rows, hide_index=True, width="stretch",
-        alt="Invoice lines with extracted amounts, catalog matches, and validation status",
         column_config={
             "Extracted description": st.column_config.TextColumn(width="large"),
             "Suggested catalog match": st.column_config.TextColumn(width="large"),
@@ -363,7 +361,6 @@ def _render_posting_result(draft: ReviewState) -> None:
         if draft.posted_lines:
             st.dataframe(
                 draft.posted_lines, hide_index=True, width="stretch",
-                alt="Invoice lines committed to inventory with quantities and catalog identifiers",
             )
         elif draft.posted_details_error:
             st.warning(f"Posting succeeded, but committed line details could not be loaded: {draft.posted_details_error}")
@@ -381,7 +378,7 @@ def _render_posting_result(draft: ReviewState) -> None:
 
 
 def _render_workbench(draft: ReviewState | None) -> None:
-    st.title("Invoice Agent Workbench", icon=":material/receipt_long:")
+    st.title(":material/receipt_long: Invoice Agent Workbench")
     st.caption("Review extracted evidence and catalog decisions before inventory changes are approved.")
     _render_saved_reviews()
 
@@ -512,7 +509,6 @@ def _render_workbench(draft: ReviewState | None) -> None:
             st.subheader("Invoice details")
             st.dataframe(
                 _header_rows(proposal), hide_index=True, width="stretch",
-                alt="Extracted invoice header values and their source evidence",
             )
             _render_source_text(reading)
             with st.expander("Structured extraction JSON"):
@@ -565,57 +561,50 @@ with st.sidebar:
     st.caption("Reviews and mapping choices are saved in SQL Server. Use Saved reviews after a restart.")
 
 workbench_tab, inventory_tab, history_tab = st.tabs(
-    ["Workbench", "Inventory", "Invoice history"], on_change="rerun"
+    ["Workbench", "Inventory", "Invoice history"]
 )
 
-if workbench_tab.open:
-    with workbench_tab:
-        _render_workbench(st.session_state.get("invoice_draft"))
+with workbench_tab:
+    _render_workbench(st.session_state.get("invoice_draft"))
 
-if inventory_tab.open:
-    with inventory_tab:
-        st.subheader("Inventory")
-        st.caption("Showing up to 200 active products. Amounts are in JOD.")
-        try:
-            products = load_inventory()
-            if products:
-                st.dataframe(
-                    products, hide_index=True, width="stretch", key="inventory_table",
-                    alt="Current active inventory with stock, purchase cost, and selling price",
-                )
-            else:
-                st.info("No active products are in inventory yet.")
-        except InventoryViewError as error:
-            st.error(str(error))
+with inventory_tab:
+    st.subheader("Inventory")
+    st.caption("Showing up to 200 active products. Amounts are in JOD.")
+    try:
+        products = load_inventory()
+        if products:
+            st.dataframe(
+                products, hide_index=True, width="stretch", key="inventory_table",
+            )
+        else:
+            st.info("No active products are in inventory yet.")
+    except InventoryViewError as error:
+        st.error(str(error))
 
-if history_tab.open:
-    with history_tab:
-        st.subheader("Invoice history")
-        st.caption("Showing up to 200 recent invoices. Select a row for recorded lines and issues.")
-        try:
-            invoices = load_invoice_history()
-            if invoices:
-                selected = st.dataframe(
-                    invoices, hide_index=True, width="stretch",
-                    key="invoice_history_table", on_select="rerun",
-                    selection_mode="single-row",
-                    alt="Recent invoice outcomes, duplicate references, and quarantine issues",
-                )
-                if selected.selection.rows:
-                    invoice_id = int(invoices[selected.selection.rows[0]]["ID"])
-                    lines, issues = load_invoice_details(invoice_id)
-                    st.markdown(f"#### Invoice {invoice_id}")
-                    if lines:
-                        st.dataframe(
-                            lines, hide_index=True, width="stretch",
-                            alt=f"Recorded inventory lines for invoice {invoice_id}",
-                        )
-                    if issues:
-                        st.dataframe(
-                            issues, hide_index=True, width="stretch",
-                            alt=f"Recorded processing issues for invoice {invoice_id}",
-                        )
-            else:
-                st.info("No invoice uploads have been recorded yet.")
-        except InventoryViewError as error:
-            st.error(str(error))
+with history_tab:
+    st.subheader("Invoice history")
+    st.caption("Showing up to 200 recent invoices. Select a row for recorded lines and issues.")
+    try:
+        invoices = load_invoice_history()
+        if invoices:
+            selected = st.dataframe(
+                invoices, hide_index=True, width="stretch",
+                key="invoice_history_table", on_select="rerun",
+                selection_mode="single-row",
+            )
+            if selected.selection.rows:
+                invoice_id = int(invoices[selected.selection.rows[0]]["ID"])
+                lines, issues = load_invoice_details(invoice_id)
+                st.markdown(f"#### Invoice {invoice_id}")
+                if lines:
+                    st.dataframe(
+                        lines, hide_index=True, width="stretch",
+                    )
+                if issues:
+                    st.dataframe(
+                        issues, hide_index=True, width="stretch",
+                    )
+        else:
+            st.info("No invoice uploads have been recorded yet.")
+    except InventoryViewError as error:
+        st.error(str(error))

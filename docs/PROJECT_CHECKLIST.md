@@ -21,6 +21,13 @@ Use this as the single progress list. Finish one unchecked item at a time and up
 - [x] Use source checks instead of a numeric model-confidence posting cutoff; all six wrong fields in the saved evaluation reported 0.95–1.0 confidence.
 - [x] Retry a failed OpenAI extraction call once before quarantine, and allow a later valid upload after an earlier quarantined copy.
 
+## Release stabilization after 29ff0ab (2027-01-01)
+
+- [x] Keep the existing UI and pinned Streamlit 1.52.2; replace unsupported tab callback/`.open` usage, remove eight dataframe `alt` arguments, and fix the directly discovered unsupported title `icon` argument without changing the visible icon.
+- [x] Pass guarded offline AppTest startup/review/result smoke across three tabs and all eight dataframe sites; pass separate loopback health/root HTTP 200 startup and stop the owned server. No SQL, OCR, OpenAI or full suite.
+- [x] Inspect migration 004, fresh schema and version runner; prepare exact isolated setup/upgrade commands and a concise SQL/recovery acceptance checklist in `RELEASE_ACCEPTANCE.md`. Record actual evidence in `REFACTOR_PROGRESS.md`; no database execution.
+- [ ] Obtain authorization for isolated SQL initialization/upgrade and complete duplicate, rollback, draft race, restart/resume and file/history reconciliation acceptance. Resolve inherited runtime transport/grants, shared identity/ingress and retention/backup gates. **Release: NO-GO pending these checks.** No new architectural phase.
+
 ## Repository organization
 
 - [x] Group supporting Python modules in `invoice_app/`, keep `app.py` as the root entry point, move project guides to `docs/`, and place scanned sample images in `sample_invoices/source_images/`. Update imports and root-relative paths for the new layout.

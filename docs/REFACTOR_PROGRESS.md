@@ -759,3 +759,79 @@ and operational gates remain **NOT VERIFIED / unresolved**:
 No external RAG, SQL, OCR/LLM evaluation, paid request, real invoice, deployment,
 publication, Git commit, push or merge occurred. Local data/credentials and all
 historical migrations/evaluation evidence remain intact.
+
+## Release stabilization after final review of 29ff0ab (2027-01-01)
+
+Started at clean `29ff0ab`. All six refactor phases remain complete. Inspection
+was limited to startup/UI, access checks, migration 004, schema/version setup and
+their current project guides. No new architecture, dependencies or features.
+
+### Compatibility fixes
+
+- `app.py`: removed unsupported `st.tabs(on_change="rerun")` and tab `.open`
+  guards. Standard `with tab:` contexts preserve Workbench, Inventory and Invoice
+  history and their existing widgets/actions. Streamlit 1.52.2 eagerly renders
+  all tabs, so the existing bounded inventory/history reads run on each rerun.
+- Removed the unsupported `alt` keyword at all eight dataframe sites, retaining
+  tables, columns, width, selection, captions and review/posting actions.
+- The actual AppTest startup exposed another confirmed blocker:
+  `st.title(icon=...)` raises TypeError in 1.52.2. Moved the same material receipt
+  icon into the title's Markdown text. No UI redesign or version upgrade.
+
+### Actual lightweight verification
+
+Used the existing pinned `tmp/phase1-venv` environment, version **1.52.2**.
+One-off scripts/logs remain ignored under `tmp/`; no test suite was executed.
+
+```powershell
+rtk proxy tmp/phase1-venv/Scripts/python.exe -m tmp.release_smoke
+rtk proxy tmp/phase1-venv/Scripts/python.exe -m tmp.release_server_smoke
+rtk proxy tmp/phase1-venv/Scripts/python.exe -m invoice_app.database --help
+rtk git diff --check
+```
+
+- Offline AppTest: **PASS**, empty startup, pending ambiguous-line review, and
+  posted-result presentation. Each has the three original tabs; respectively
+  4, 7 and 5 real dataframe renders, including a simulated selected history row.
+  All **eight distinct dataframe call sites** rendered successfully. Approval
+  stayed disabled for the unresolved draft. Tab/dataframe signatures also bind
+  against the installed API. SQL readers use fictional in-memory fixtures;
+  no actual posting, persisted resume or browser visual acceptance is claimed.
+- Guards for pyodbc connection, socket connection, OpenAI construction, PyMuPDF
+  document opening and subprocess creation all recorded **zero calls** during
+  AppTest. Local dotenv loading was disabled. No source invoice was opened.
+- Separate real Streamlit process: **PASS**, loopback port 18522 health and root
+  HTTP **200**, then the owned process was stopped. Usage telemetry and dotenv
+  loading were disabled; no browser session/upload was started. HTTP startup
+  alone does not execute the app; the AppTest run above covers actual rendering.
+- Initial smoke harness incorrectly named an uninstalled `pytesseract` guard;
+  corrected to the actual subprocess/document boundaries. The next run exposed
+  and led to the title fix above. A later call-site accounting assertion counted
+  the mock wrapper frame rather than `app.py`; corrected that harness assertion.
+  Final complete smoke passed. Neither harness correction changed production.
+- CLI help passed without connecting. Final scoped syntax/API/schema comparison
+  and whitespace checks passed. AppTest's expected bare-context warnings were
+  present; there were no final app exceptions or UI errors in the fixture views.
+
+### Database preparation and release outcome
+
+Migration 004 is additive, creating `ReviewDrafts` and its status index; its DDL
+matches the fresh schema. Inspected the version-4 snapshot, empty-only initialize,
+explicit inspected legacy baseline, ordered migrations, transaction-owned schema
+lock, version/DDL commit and unsupported-version guards. No SQL changes were
+needed. The marker's basic probes do not prove full schema equivalence or real
+locking/rollback. **No SQL connection, initialization or migration was executed.**
+
+Added `docs/RELEASE_ACCEPTANCE.md` with explicit isolated server/database selection,
+dotenv isolation, trusted encrypted Windows-auth commands, fresh provisioning/
+initialize versus restored-legacy upgrade paths, repeat status/migrate, full
+constraint/index inspection, before/after snapshots and the five requested
+acceptance cases. Manual fault injection and races are labeled manual, not
+represented as an existing automated acceptance runner. Updated handoff/checklist.
+
+**Release decision: NO-GO.** Compatibility/startup blockers are fixed. Authorized
+isolated SQL migration/rollback/concurrency, actual restart/resume and terminal
+file/history recovery, complete live workflow, runtime grants/certificate and
+the inherited shared identity/ingress and retention/backup gates remain pending.
+No full suite, OCR evaluation, API request, production SQL, migration, deployment,
+publication, commit, push, merge or release tag occurred.
