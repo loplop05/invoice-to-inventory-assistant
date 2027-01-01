@@ -34,6 +34,16 @@ Use this as the single progress list. Finish one unchecked item at a time and up
 - [x] Add offline regression coverage using standard-library `unittest` and one CI workflow; preserve runtime behavior, SQL files, data, and evaluation artifacts.
 - [x] Record the authorized focused offline verification outcome and Phase 2 readiness in `REFACTOR_PROGRESS.md`: fresh pinned install, dependency/import checks, and all 37 tests passed once. Hosted CI and live OCR/API/SQL/UI remain unverified in Phase 1. Phase 2 can begin; it has not started.
 
+### Refactor Phase 2 extraction and evaluation (2027-01-01)
+
+- [x] Reproduce the repeated-tool failure offline: before the fix, 9 fake model calls and 8 repeated supplier-handler executions; after the fix, 2 calls and 1 execution, then a clear no-progress error.
+- [x] Share one per-invoice extraction factory between workbench and evaluation. Preserve bounded OCR retry and deliberately enabled advisory Public-RAG; move routine SQL matching/duplicates to shared deterministic Python checks.
+- [x] Add independent model/tool call caps, the existing round cap, canonical repeated-call caching/detection, actual counts, and genuine outcome/error timestamps. Reuse OCR attempts across review retries and identical SQL reads within a catalog pass.
+- [x] Preserve strict raw/normalized proposals and existing approval/posting policy. Remove the superseded SQL model-tool factory, duplicate factories/wrappers/imports, and extra harness-level retry after targeted reference searches.
+- [x] Separate known-answer correctness, source eligibility, observed catalog readiness, and unobserved posting in evaluation. Write new run artifacts; preserve historical reports/known answers. Rescoring makes no new OCR/API/SQL calls.
+- [x] Run the authorized focused fake-client checks once: all 41 passed, no reruns. No live API/RAG/SQL/UI checks or ten-invoice OCR evaluation were run. See `REFACTOR_PROGRESS.md` for exact verification and limits.
+- [x] Record Phase 2 completion and Phase 3 readiness. Phase 3 can begin but has not started. Earlier checklist entries describing model-driven routine SQL tools are historical and superseded by this phase.
+
 ### 1. Prepare the development environment
 
 - [x] Install or verify Python and the project dependencies on the development computer. Verified Python 3.11.9, Streamlit 1.68.0, and PyMuPDF 2.2; the global environment has an unrelated `rag`/`pypdf` version warning from `pip check`.
@@ -101,7 +111,7 @@ Use this as the single progress list. Finish one unchecked item at a time and up
 - [x] Verify that a database failure rolls back the whole invoice transaction. In a fresh temporary SQL database, a trigger forced failure while inserting the second invoice line. The workflow quarantined the original and logged an issue; suppliers, products, supplier-code mappings, and invoice lines all remained at zero. The temporary database and copied file were removed.
 - [x] Verify that purchase cost changes while selling price remains unchanged. In an isolated SQL database, an existing product with quantity 5, purchase cost 0.1000 JOD, and selling price 1.0000 JOD matched an invoice line by exact name. After posting, quantity was 53 and purchase cost was 0.2500 JOD; selling price was still 1.0000 JOD. The temporary database and copied file were removed.
 - [x] Verify OCR and extraction on all ten sample PDFs. All pages were readable; one API extraction error succeeded on a single retry. The recorded accuracy is below safe unattended posting quality, so this is a completed evaluation, not a passed end-to-end MVP check.
-- [ ] Run the checks when Ammar asks for implementation verification. A live Streamlit upload using the fictional sample was attempted in a temporary database, but the model exceeded the extraction tool-call limit and the app quarantined the invoice. The isolated database was removed. Do not mark the live path verified; investigate why the model keeps requesting tools or reduce the extraction tool set before retrying.
+- [ ] Run the checks when Ammar asks for live implementation verification. A prior live Streamlit upload using the fictional sample exceeded the extraction tool-call limit and was quarantined; the isolated database was removed. Phase 2 now fixes the repeated loop and extraction composition with passing fake-client checks only. No live retry was run; do not mark the live path verified.
 
 ## Current gaps
 

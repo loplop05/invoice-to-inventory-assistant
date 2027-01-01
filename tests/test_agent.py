@@ -19,11 +19,14 @@ def tool_call(name="lookup", arguments="{}"):
 
 
 class AgentTests(OfflineTestCase):
-    def make_agent(self, responses, *, tools=(), rounds=2):
+    def make_agent(self, responses, *, tools=(), rounds=2, model_calls=10, tool_calls=16):
         client = Mock()
         client.responses.parse.side_effect = responses
         agent = OpenAIInvoiceAgent(
-            client=client, settings=AgentSettings(model="offline-fake", max_tool_rounds=rounds),
+            client=client, settings=AgentSettings(
+                model="offline-fake", max_tool_rounds=rounds,
+                max_model_calls=model_calls, max_tool_calls=tool_calls,
+            ),
             tools=tools,
         )
         return agent, client.responses.parse
@@ -79,13 +82,13 @@ class AgentTests(OfflineTestCase):
             agent.extract("Fictional invoice")
         self.assertEqual(parse.call_count, 1)
 
-    def test_repeated_tools_stop_at_configured_bound(self):
+    def test_tool_rounds_stop_at_configured_bound(self):
         handler = Mock(return_value=[])
         agent, parse = self.make_agent(
             [response(calls=[tool_call()]), response(calls=[tool_call()])],
             tools=(self.lookup(handler),), rounds=1,
         )
-        with self.assertRaisesRegex(InvoiceAgentError, "exceeded its tool-call limit"):
+        with self.assertRaisesRegex(InvoiceAgentError, "tool-round limit"):
             agent.extract("Fictional invoice")
         self.assertEqual(parse.call_count, 2)
         handler.assert_called_once()
@@ -110,3 +113,111 @@ class AgentTests(OfflineTestCase):
         output = parse.call_args.kwargs["input"][-1]
         self.assertEqual(output["type"], "function_call_output")
         self.assertIn("Approved tool failed", output["output"])
+
+    def test_historical_supplier_loop_stops_after_one_real_handler_execution(self):
+        handler = Mock(return_value=[{"supplier_id": 2}])
+        tool = AgentTool(
+            name="find_supplier", description="Legacy read-only fake, not registered by shared composition",
+            parameters={"type": "object", "additionalProperties": False}, handler=handler,
+        )
+        agent, parse = self.make_agent([
+            response(calls=[tool_call("find_supplier", '{"supplier_name":"Example Supplies"}')]),
+            response(calls=[tool_call("find_supplier", '{ "supplier_name": "Example Supplies" }')]),
+        ], tools=(tool,), rounds=8)
+        with self.assertRaisesRegex(InvoiceAgentError, "repeated tool requests") as caught:
+            agent.extract("Fictional invoice")
+        self.assertEqual(parse.call_count, 2)
+        handler.assert_called_once_with({"supplier_name": "Example Supplies"})
+        error = caught.exception
+        self.assertEqual(error.usage["tool_executions"], 1)
+        self.assertEqual(error.usage["tool_cache_hits"], 1)
+        original, cached = error.tool_calls
+        self.assertFalse(original.cached)
+        self.assertTrue(cached.cached)
+        self.assertEqual(original.result, cached.result)
+        self.assertEqual(original.started_at, cached.started_at)
+        self.assertEqual(original.completed_at, cached.completed_at)
+
+    def test_parallel_repeated_calls_are_canonicalized_and_cached(self):
+        handler = Mock(return_value={"answer": "real fake outcome"})
+        agent, parse = self.make_agent([
+            response(calls=[tool_call(arguments='{"b":2,"a":1}'), tool_call(arguments='{"a":1,"b":2}')]),
+            response(draft=proposal()),
+        ], tools=(self.lookup(handler),))
+        run = agent.extract("Fictional invoice")
+        handler.assert_called_once_with({"b": 2, "a": 1})
+        self.assertEqual(run.usage["tool_requests"], 2)
+        self.assertEqual(run.usage["tool_cache_hits"], 1)
+        self.assertEqual(parse.call_count, 2)
+
+    def test_failed_outcomes_are_cached_and_retained_on_terminal_error(self):
+        handler = Mock(side_effect=RuntimeError("genuine fake failure"))
+        agent, parse = self.make_agent([
+            response(calls=[tool_call()]), response(calls=[tool_call()]),
+        ], tools=(self.lookup(handler),))
+        with self.assertRaisesRegex(InvoiceAgentError, "no progress") as caught:
+            agent.extract("Fictional invoice")
+        handler.assert_called_once()
+        self.assertEqual(parse.call_count, 2)
+        self.assertEqual([call.error for call in caught.exception.tool_calls], ["genuine fake failure"] * 2)
+
+    def test_model_call_cap_includes_the_failed_request_and_retry(self):
+        agent, parse = self.make_agent([
+            RuntimeError("temporary"), response(calls=[tool_call()]), response(draft=proposal()),
+        ], tools=(self.lookup(Mock(return_value=[])),), model_calls=2)
+        with self.assertRaisesRegex(InvoiceAgentError, "total model-call limit") as caught:
+            agent.extract("Fictional invoice")
+        self.assertEqual(parse.call_count, 2)
+        self.assertEqual(caught.exception.usage["model_retries"], 1)
+        self.assertEqual(len(caught.exception.tool_calls), 1)
+
+    def test_parallel_tool_call_cap_rejects_batch_before_execution(self):
+        handler = Mock()
+        agent, parse = self.make_agent([
+            response(calls=[tool_call(), tool_call(), tool_call()]),
+        ], tools=(self.lookup(handler),), tool_calls=2)
+        with self.assertRaisesRegex(InvoiceAgentError, "total tool-call limit"):
+            agent.extract("Fictional invoice")
+        handler.assert_not_called()
+        self.assertEqual(parse.call_count, 1)
+
+    def test_tool_call_cap_also_applies_across_rounds(self):
+        handler = Mock(return_value=[])
+        agent, parse = self.make_agent([
+            response(calls=[tool_call(arguments='{"page":1}')]),
+            response(calls=[tool_call(arguments='{"page":2}')]),
+        ], tools=(self.lookup(handler),), tool_calls=1)
+        with self.assertRaisesRegex(InvoiceAgentError, "total tool-call limit"):
+            agent.extract("Fictional invoice")
+        handler.assert_called_once_with({"page": 1})
+
+    def test_same_invoice_retry_retains_cache_and_genuine_execution_times(self):
+        handler = Mock(return_value={"text": "alternate reading"})
+        agent, parse = self.make_agent([
+            response(calls=[tool_call()]), response(draft=proposal()),
+            response(calls=[tool_call()]), response(draft=proposal()),
+        ], tools=(self.lookup(handler),))
+        first = agent.extract("Fictional invoice")
+        second = agent.extract("Fictional invoice")
+        handler.assert_called_once()
+        self.assertEqual(second.usage["tool_executions"], 0)
+        self.assertEqual(second.usage["tool_cache_hits"], 1)
+        self.assertEqual(first.tool_calls[0].started_at, second.tool_calls[0].started_at)
+
+    def test_different_text_does_not_reuse_another_extraction_cache(self):
+        handler = Mock(return_value=[])
+        agent, parse = self.make_agent([
+            response(calls=[tool_call()]), response(draft=proposal()),
+            response(calls=[tool_call()]), response(draft=proposal()),
+        ], tools=(self.lookup(handler),))
+        agent.extract("First fictional invoice")
+        agent.extract("Different fictional invoice")
+        self.assertEqual(handler.call_count, 2)
+
+    def test_limits_are_loaded_from_environment_and_validate(self):
+        values = {"OPENAI_MODEL": "offline-fake", "OPENAI_MAX_MODEL_CALLS": "3", "OPENAI_MAX_TOOL_CALLS": "4"}
+        with patch.dict("os.environ", values, clear=True):
+            settings = AgentSettings.from_environment()
+        self.assertEqual((settings.max_model_calls, settings.max_tool_calls), (3, 4))
+        with self.assertRaisesRegex(InvoiceAgentError, "positive integer"):
+            AgentSettings(model="offline-fake", max_tool_calls=0)

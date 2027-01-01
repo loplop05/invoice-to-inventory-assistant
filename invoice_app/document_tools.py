@@ -21,20 +21,29 @@ def create_ocr_retry_tool(
 
     saved_file = Path(file_path)
     retries: dict[int, dict[str, Any]] = {}
+    failures: dict[int, Exception] = {}
 
     def retry(arguments: dict[str, Any]) -> dict[str, Any]:
-        page_number = int(arguments["page_number"])
+        if set(arguments) != {"page_number"} or type(arguments["page_number"]) is not int:
+            raise ValueError("OCR retry requires only an integer page_number.")
+        page_number = arguments["page_number"]
         if page_number < 1 or page_number > len(reading.pages):
             raise ValueError("The requested page is outside this invoice.")
         if reading.pages[page_number - 1].method != "Tesseract OCR":
             raise ValueError("An OCR retry is available only for scanned pages.")
+        if page_number in failures:
+            raise failures[page_number]
         if page_number not in retries:
-            page = read_invoice_page(
-                saved_file,
-                page_number,
-                ocr_dpi=RETRY_DPI,
-                ocr_psm=RETRY_PSM,
-            )
+            try:
+                page = read_invoice_page(
+                    saved_file,
+                    page_number,
+                    ocr_dpi=RETRY_DPI,
+                    ocr_psm=RETRY_PSM,
+                )
+            except Exception as error:
+                failures[page_number] = error
+                raise
             retries[page_number] = {
                 "page_number": page_number,
                 "dpi": RETRY_DPI,

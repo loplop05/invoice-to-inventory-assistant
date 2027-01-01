@@ -1,13 +1,15 @@
-"""Compare the extraction-only path with independently checked sample answers.
+"""Compare workbench extraction with independently checked sample answers.
 
 Run from the project folder with: python -m evaluation.evaluate_samples
-This module never calls invoice posting, quarantine, or inventory write services.
+New runs go under evaluation/runs/ and never overwrite the historical reports.
+SQL catalog observation is opt-in; posting, quarantine, and writes are never called.
 """
 
 from __future__ import annotations
 
 import argparse
 from collections import defaultdict
+from dataclasses import asdict
 from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
 import json
@@ -15,19 +17,18 @@ from pathlib import Path
 import re
 import unicodedata
 
-from invoice_app.agent_tools import create_inventory_lookup_tools
-from invoice_app.database import DatabaseConfigurationError, DatabaseSettings
+from invoice_app.agent_tools import build_invoice_agent, check_invoice_catalog
+from invoice_app.database import DatabaseSettings
 from invoice_app.document_reader import DocumentReadError, read_invoice
-from invoice_app.invoice_agent import InvoiceAgentError, OpenAIInvoiceAgent
+from invoice_app.invoice_agent import AgentSettings, InvoiceAgentError
 from invoice_app.invoice_models import InvoiceProposal
-from invoice_app.rag_client import RagSettings, create_rag_context_tool
+from invoice_app.rag_client import RagSettings
 from invoice_app.source_validation import validate_source_file
 
 
 PROJECT_DIR = Path(__file__).resolve().parent.parent
 ANSWER_PATH = Path(__file__).resolve().parent / "known_answers.json"
-RESULT_PATH = Path(__file__).resolve().parent / "latest_results.json"
-REPORT_PATH = Path(__file__).resolve().parent / "latest_report.md"
+HISTORICAL_RESULT_PATH = Path(__file__).resolve().parent / "latest_results.json"
 HEADER_FIELDS = (
     "supplier_name",
     "invoice_number",
@@ -137,300 +138,211 @@ def _ocr_coverage(answer: dict, reading: object) -> dict:
     }
 
 
-def _build_agent() -> tuple[OpenAIInvoiceAgent, list[str], bool]:
-    tools = []
+def _set_eligibility(record: dict) -> None:
+    """Keep source, catalog, and unobserved posting outcomes separate."""
+    has_proposal = record.get("proposal") is not None and not record.get("error")
+    record["field_validation_passed"] = has_proposal and not record["validation_issues"]
+    record["source_eligible"] = (
+        not record["source_validation_issues"]
+        if has_proposal and record.get("source_validation_issues") is not None else None
+    )
+    record["extraction_eligible"] = record["field_validation_passed"] and record["source_eligible"] is True
+    catalog = record.get("catalog")
+    record["catalog_eligible"] = None
+    if catalog is not None:
+        record["catalog_eligible"] = (
+            not catalog["lookup_errors"]
+            and not (catalog["duplicate_result"] or {}).get("is_duplicate")
+            and bool(catalog["match_results"])
+            and all(row["status"] == "matched" for row in catalog["match_results"].values())
+        )
+    record["review_ready_observed"] = (
+        record["extraction_eligible"] and record["catalog_eligible"]
+        if record["catalog_eligible"] is not None else None
+    )
+    # No reviewer approval or posting transaction is attempted by this harness.
+    record["posting"] = {"observed": False, "eligible": None, "status": "not_attempted"}
+
+
+def evaluate_invoice(
+    answer: dict, path: Path, *, check_catalog: bool = False,
+    database_settings: DatabaseSettings | None = None, client=None,
+    settings: AgentSettings | None = None, rag_settings: RagSettings | None = None,
+) -> dict:
+    """Use the same invoice-bound composition as the workbench, never posting."""
+    proposal = raw_proposal = None
+    validation_issues, tool_calls, capabilities = [], [], []
+    usage = None
+    response_id = error = error_category = model = None
+    ocr = {}
     try:
-        tools.extend(create_inventory_lookup_tools(DatabaseSettings.from_environment()))
-    except DatabaseConfigurationError:
-        pass
-    rag_enabled = RagSettings.from_environment().enabled
-    if rag_enabled:
-        tools.append(create_rag_context_tool())
-    agent = OpenAIInvoiceAgent(tools=tuple(tools))
-    return agent, [tool.name for tool in tools], rag_enabled
+        reading = read_invoice(path)
+        ocr = _ocr_coverage(answer, reading)
+        agent = build_invoice_agent(path, reading, client=client, settings=settings, rag_settings=rag_settings)
+        capabilities = list(agent.tools)
+        model = agent.settings.model
+        run = agent.extract(reading.text)
+        proposal, raw_proposal = run.proposal, run.raw_proposal
+        validation_issues = list(run.validation_issues)
+        response_id, tool_calls, usage = run.response_id, run.tool_calls, run.usage
+    except (DocumentReadError, InvoiceAgentError) as exception:
+        error = str(exception)
+        cause = exception.__cause__
+        error_category = type(cause or exception).__name__
+        if isinstance(exception, InvoiceAgentError):
+            tool_calls, usage = exception.tool_calls, exception.usage
+        status_code = getattr(cause, "status_code", None)
+        if status_code is not None:
+            error_category += f" (HTTP {status_code})"
+
+    record = {
+        "file": answer["file"], "ocr": ocr, "model": model,
+        "configured_tools": capabilities, "rag_enabled": "retrieve_supplier_context" in capabilities,
+        "error": error, "error_category": error_category, "response_id": response_id,
+        "tool_calls": [asdict(call) for call in tool_calls], "usage": usage,
+        "validation_issues": validation_issues,
+        "source_validation_issues": validate_source_file(proposal, path) if proposal else None,
+        "catalog": check_invoice_catalog(proposal, database_settings) if check_catalog and proposal else None,
+        "proposal": proposal.model_dump(mode="json") if proposal else None,
+        "raw_proposal": raw_proposal.model_dump(mode="json") if raw_proposal else None,
+        "score": _score_invoice(answer, proposal),
+    }
+    _set_eligibility(record)
+    return record
 
 
 def _aggregate(records: list[dict]) -> dict:
-    totals: dict[str, dict[str, int]] = defaultdict(lambda: {"correct": 0, "total": 0})
+    totals = defaultdict(lambda: {"correct": 0, "total": 0})
     for record in records:
-        for field, counts in record["score"]["fields"].items():
-            totals[field]["correct"] += counts["correct"]
-            totals[field]["total"] += counts["total"]
+        for name, counts in record["score"]["fields"].items():
+            totals[name]["correct"] += counts["correct"]
+            totals[name]["total"] += counts["total"]
+    measured_usage = [record["usage"] for record in records if record.get("usage")]
+    usage = {
+        name: sum(item.get(name, 0) for item in measured_usage)
+        for name in ("model_calls", "model_retries", "tool_rounds", "tool_requests", "tool_executions", "tool_cache_hits")
+    } if measured_usage else None
+    catalog_calls = [call for record in records for call in (record.get("catalog") or {}).get("lookup_calls", [])]
     return {
-        "fields": dict(totals),
-        "all_fields_correct": sum(counts["correct"] for counts in totals.values()),
-        "all_fields_total": sum(counts["total"] for counts in totals.values()),
-        "complete_invoices_correct": sum(
-            record["score"]["complete_invoice_correct"] for record in records
-        ),
-        "correct_invoices_eligible": sum(
-            record["score"]["complete_invoice_correct"]
-            and not record["validation_issues"]
-            and not record.get("source_validation_issues")
-            and not record["error"]
-            for record in records
-        ),
-        "correct_invoices_blocked": sum(
-            record["score"]["complete_invoice_correct"]
-            and bool(record["validation_issues"] or record.get("source_validation_issues"))
-            for record in records
-        ),
-        "validation_passed_but_incorrect": sum(
-            not record["score"]["complete_invoice_correct"]
-            and not record["validation_issues"]
-            and not record["error"]
-            for record in records
-        ),
-        "wrong_invoices_blocked_by_source": sum(
-            not record["score"]["complete_invoice_correct"]
-            and bool(record.get("source_validation_issues"))
-            for record in records
-        ),
-        "wrong_invoices_still_eligible": sum(
-            not record["score"]["complete_invoice_correct"]
-            and not record["validation_issues"]
-            and not record.get("source_validation_issues")
-            and not record["error"]
-            for record in records
-        ),
+        "fields": dict(totals), "invoice_count": len(records),
+        "all_fields_correct": sum(row["correct"] for row in totals.values()),
+        "all_fields_total": sum(row["total"] for row in totals.values()),
+        "complete_invoices_correct": sum(record["score"]["complete_invoice_correct"] for record in records),
+        "field_validation_passed": sum(record["field_validation_passed"] for record in records),
+        "source_observed": sum(record["source_eligible"] is not None for record in records),
+        "source_eligible": sum(record["source_eligible"] is True for record in records),
+        "extraction_eligible": sum(record["extraction_eligible"] for record in records),
+        "correct_invoices_source_eligible": sum(record["score"]["complete_invoice_correct"] and record["extraction_eligible"] for record in records),
+        "incorrect_invoices_source_eligible": sum(not record["score"]["complete_invoice_correct"] and record["extraction_eligible"] for record in records),
+        "catalog_observed": sum(record["catalog_eligible"] is not None for record in records),
+        "catalog_eligible": sum(record["catalog_eligible"] is True for record in records),
+        "review_ready_observed": sum(record["review_ready_observed"] is True for record in records),
+        "posting_observed": 0,
         "extraction_errors": sum(bool(record["error"]) for record in records),
-        "line_counts_correct": sum(
-            record["score"]["line_count_matches"] for record in records
-        ),
-        "invoice_count": len(records),
-        "ocr_invoice_numbers_visible": sum(
-            record["ocr"].get("invoice_number_visible", False) for record in records
-        ),
-        "ocr_product_names_visible": sum(
-            record["ocr"].get("product_names_visible", 0) for record in records
-        ),
-        "ocr_product_name_count": sum(
-            record["ocr"].get("product_name_count", 0) for record in records
-        ),
-        "unreadable_page_count": sum(
-            len(record["ocr"].get("unreadable_pages", [])) for record in records
-        ),
+        "line_counts_correct": sum(record["score"]["line_count_matches"] for record in records),
+        "usage_observed_invoices": len(measured_usage), "usage": usage,
+        "catalog_lookup_executions": sum(not call["cached"] for call in catalog_calls),
+        "catalog_lookup_cache_hits": sum(call["cached"] for call in catalog_calls),
     }
 
 
-def _write_report(results: dict) -> None:
+def _write_report(results: dict, report_path: Path) -> None:
     totals = results["summary"]
     lines = [
-        "# Ten-invoice extraction evaluation",
-        "",
-        f"Run: {results['run_utc']} UTC",
-        f"Model: `{results['model']}`",
-        f"RAG enabled: `{results['rag_enabled']}`",
-        f"Read-only tools: {', '.join(results['tools']) or 'none'}",
-        "",
-        "The answer sheet was checked against the sample PDFs before model runs. "
-        "Names ignore case, punctuation, and spacing; codes and dates use exact text; "
-        "quantities and JOD amounts use Decimal equality. Missing and extra lines "
-        "fail the complete-invoice check. A blank code or tax must remain null.",
-        "OCR visibility means the normalized answer appears as a contiguous phrase "
-        "in extracted text. It is a quick coverage check, not character-level OCR accuracy.",
-        "",
+        "# Invoice extraction and read-only review evaluation", "",
+        f"Run: {results['run_utc']} UTC", f"Model: `{results.get('model') or 'not observed'}`",
+        f"RAG enabled: `{results.get('rag_enabled')}`",
+        f"Extraction capabilities (union): {', '.join(results.get('tools', [])) or 'none'}", "",
+        "Field correctness is scored against the saved known answers. Source eligibility uses independent source rules.",
+        "Catalog eligibility is observed only when read-only catalog checks are explicitly requested. Unmatched rows require reviewer choices.",
+        "Posting eligibility is not observed: no approval, posting, quarantine, or inventory writes are attempted.", "",
         f"Complete invoices correct: {totals['complete_invoices_correct']}/{totals['invoice_count']}",
-        f"Correct invoices eligible to post: {totals['correct_invoices_eligible']}",
-        f"Correct invoices blocked by safety checks: {totals['correct_invoices_blocked']}",
         f"All scored fields correct: {totals['all_fields_correct']}/{totals['all_fields_total']}",
-        f"Line counts correct: {totals['line_counts_correct']}/{totals['invoice_count']}",
-        f"Validation passed despite wrong fields: {totals['validation_passed_but_incorrect']}",
-        f"Wrong invoices blocked by source checks: {totals['wrong_invoices_blocked_by_source']}",
-        f"Wrong invoices still eligible to post: {totals['wrong_invoices_still_eligible']}",
-        f"Extraction errors after retry: {totals['extraction_errors']}",
-        f"OCR invoice numbers visible: {totals['ocr_invoice_numbers_visible']}/{totals['invoice_count']}",
-        f"OCR product names visible: {totals['ocr_product_names_visible']}/{totals['ocr_product_name_count']}",
-        f"Unreadable pages: {totals['unreadable_page_count']}",
-        "",
-        "## Field accuracy",
-        "",
-        "| Field | Correct | Accuracy |",
-        "| --- | ---: | ---: |",
+        f"Field validation passed: {totals['field_validation_passed']}",
+        f"Source checks observed: {totals['source_observed']}; source eligible: {totals['source_eligible']}",
+        f"Field and source checks passed: {totals['extraction_eligible']}",
+        f"Correct invoices passing field/source checks: {totals['correct_invoices_source_eligible']}",
+        f"Incorrect invoices passing field/source checks: {totals['incorrect_invoices_source_eligible']}",
+        f"Catalog checks observed: {totals['catalog_observed']}; catalog match-ready: {totals['catalog_eligible']}",
+        f"Field/source/catalog readiness observed: {totals['review_ready_observed']}",
+        "Posting checks observed: 0; posting eligibility: not observed", 
+        f"Extraction errors: {totals['extraction_errors']}",
+        f"Measured model/tool usage ({totals['usage_observed_invoices']} invoices): {totals['usage'] or 'not recorded'}",
+        f"Catalog read executions: {totals['catalog_lookup_executions']}; cache hits: {totals['catalog_lookup_cache_hits']}",
+        "", "## Field accuracy", "", "| Field | Correct | Accuracy |", "| --- | ---: | ---: |",
     ]
-    first_pass = results.get("first_pass_summary")
-    if first_pass:
-        heading_index = lines.index("## Field accuracy")
-        lines[heading_index:heading_index] = [
-            f"First pass complete invoices: {first_pass['complete_invoices_correct']}"
-            f"/{first_pass['invoice_count']} (before retrying extraction errors).",
-            "",
-        ]
-    for field, counts in totals["fields"].items():
+    for name, counts in totals["fields"].items():
         correct, total = counts["correct"], counts["total"]
-        lines.append(f"| {field} | {correct}/{total} | {correct / total:.1%} |")
-
-    lines.extend(
-        [
-            "",
-            "## Interpretation",
-            "",
-            "The field validator checks required values and arithmetic. The posting "
-            "gate also compares the proposal with source text and, for scans, a second "
-            "OCR pass. These checks reduce unsafe postings but are not proof that "
-            "every printed value was read correctly. Model confidence is not treated "
-            "as independent evidence.",
-            "",
-            "This evaluation used extraction and read-only lookups only. It did not "
-            "post invoices or update inventory. RAG was disabled for this run.",
-            "",
-            "## Invoice details",
-            "",
-        ]
-    )
+        lines.append(f"| {name} | {correct}/{total} | {correct / total:.1%} |")
+    if results.get("observation_note"):
+        lines.extend(["", results["observation_note"]])
+    lines.extend(["", "## Invoice details", ""])
     for record in results["invoices"]:
-        score = record["score"]
-        lines.append(f"### {record['file']}")
-        lines.append("")
-        lines.append(
-            f"OCR: {', '.join(record['ocr'].get('methods', [])) or 'failed'}; "
-            f"line count {score['actual_line_count']}/{score['expected_line_count']}; "
-            f"field validation issues {len(record['validation_issues'])}; "
-            f"source issues {len(record.get('source_validation_issues', []))}."
-        )
+        lines.extend([
+            f"### {record['file']}", "",
+            f"Field correct: {record['score']['complete_invoice_correct']}; source eligible: {record['source_eligible']}; catalog eligible: {record['catalog_eligible']}.",
+            f"Configured tools: {record.get('configured_tools', 'historical configuration')}; usage: {record.get('usage') or 'not recorded'}.",
+            "Posting: not observed.",
+        ])
         if record["error"]:
             lines.append(f"Extraction error: {record['error']}")
-            if record.get("error_category"):
-                lines.append(f"Error category: {record['error_category']}")
-        if record.get("initial_error"):
-            lines.append(f"First pass error (retried once): {record['initial_error']}")
         for issue in record["validation_issues"]:
-            lines.append(f"- Validation: {issue}")
-        for issue in record.get("source_validation_issues", []):
+            lines.append(f"- Field validation: {issue}")
+        for issue in record.get("source_validation_issues") or []:
             lines.append(f"- Source check: {issue}")
-        for mismatch in score["mismatches"]:
-            lines.append(
-                f"- {mismatch['location']} {mismatch['field']}: "
-                f"expected `{mismatch['expected']}`, got `{mismatch['actual']}`"
-            )
-        if not record["error"] and not score["mismatches"] and score["line_count_matches"]:
-            lines.append("- All scored fields matched.")
+        for mismatch in record["score"]["mismatches"]:
+            lines.append(f"- {mismatch['location']} {mismatch['field']}: expected `{mismatch['expected']}`, got `{mismatch['actual']}`")
         lines.append("")
+    report_path.write_text("\n".join(lines), encoding="utf-8")
 
-    REPORT_PATH.write_text("\n".join(lines), encoding="utf-8")
+
+def _save_results(results: dict, output_dir: Path) -> None:
+    (output_dir / "results.json").write_text(json.dumps(results, indent=2, ensure_ascii=False, default=str), encoding="utf-8")
+    _write_report(results, output_dir / "report.md")
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument(
-        "--retry-failed",
-        action="store_true",
-        help="Retry only extraction errors from latest_results.json once.",
-    )
-    parser.add_argument(
-        "--rescore-only",
-        action="store_true",
-        help="Recalculate scores from saved proposals after correcting the answer sheet.",
-    )
+    parser.add_argument("--check-catalog", action="store_true", help="Explicitly run the workbench's read-only SQL checks; never posts.")
+    parser.add_argument("--rescore-only", action="store_true", help="Rescore saved fields only; retain source/catalog observations without OCR/API/SQL calls.")
+    parser.add_argument("--input-results", type=Path, default=HISTORICAL_RESULT_PATH, help="Saved results for --rescore-only.")
+    parser.add_argument("--output-dir", type=Path, help="New directory for this run; must not already exist.")
     args = parser.parse_args()
+    if args.rescore_only and args.check_catalog:
+        parser.error("--rescore-only cannot run new catalog checks.")
     answers = json.loads(ANSWER_PATH.read_text(encoding="utf-8"))["invoices"]
+    output_dir = args.output_dir or ANSWER_PATH.parent / "runs" / datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
+    output_dir.mkdir(parents=True, exist_ok=False)
     if args.rescore_only:
-        results = json.loads(RESULT_PATH.read_text(encoding="utf-8"))
+        results = json.loads(args.input_results.read_text(encoding="utf-8"))
         records = {record["file"]: record for record in results["invoices"]}
         if set(records) != {answer["file"] for answer in answers}:
             raise ValueError("Saved proposals do not cover the current answer sheet.")
         for answer in answers:
             record = records[answer["file"]]
-            proposal = (
-                InvoiceProposal.model_validate(record["proposal"])
-                if record["proposal"] is not None
-                else None
-            )
+            proposal = InvoiceProposal.model_validate(record["proposal"]) if record["proposal"] is not None else None
             record["score"] = _score_invoice(answer, proposal)
-            record["source_validation_issues"] = (
-                validate_source_file(proposal, PROJECT_DIR / "sample_invoices" / answer["file"])
-                if proposal is not None else []
-            )
-        results["summary"] = _aggregate(results["invoices"])
-        RESULT_PATH.write_text(json.dumps(results, indent=2, ensure_ascii=False), encoding="utf-8")
-        _write_report(results)
-        print(f"Rescored saved proposals in {REPORT_PATH} and {RESULT_PATH}")
-        return
-    agent, tool_names, rag_enabled = _build_agent()
-    if args.retry_failed:
-        results = json.loads(RESULT_PATH.read_text(encoding="utf-8"))
-        if results["model"] != agent.settings.model or results["rag_enabled"] != rag_enabled:
-            raise ValueError("The model or RAG setting changed; run a fresh evaluation.")
-        existing = {record["file"]: record for record in results["invoices"]}
-        results["first_pass_summary"] = results.get("first_pass_summary", results["summary"])
+            _set_eligibility(record)
+        results["observation_note"] = "Field-only rescore: source/catalog observations and model/tool history are saved historical evidence, not newly verified results. No OCR/API/SQL calls were made."
+        results["rescored_utc"] = datetime.now(timezone.utc).isoformat()
     else:
-        results = {
-            "run_utc": datetime.now(timezone.utc).isoformat(),
-            "model": agent.settings.model,
-            "rag_enabled": rag_enabled,
-            "tools": tool_names,
-            "invoices": [],
-        }
-        existing = {}
-    for index, answer in enumerate(answers, start=1):
-        file_name = answer["file"]
-        previous = existing.get(file_name)
-        if args.retry_failed and (previous is None or not previous["error"]):
-            continue
-        print(f"[{index}/{len(answers)}] {file_name}", flush=True)
-        proposal = None
-        raw_proposal = None
-        validation_issues = []
-        response_id = None
-        tool_calls = []
-        error = None
-        error_category = None
-        ocr = {}
-        try:
-            reading = read_invoice(PROJECT_DIR / "sample_invoices" / file_name)
-            ocr = _ocr_coverage(answer, reading)
-            run = agent.extract(reading.text)
-            proposal = run.proposal
-            raw_proposal = run.raw_proposal
-            validation_issues = list(run.validation_issues)
-            response_id = run.response_id
-            tool_calls = [record.name for record in run.tool_calls]
-        except (DocumentReadError, InvoiceAgentError) as exception:
-            error = str(exception)
-            cause = exception.__cause__
-            error_category = type(cause or exception).__name__
-            status_code = getattr(cause, "status_code", None)
-            if status_code is not None:
-                error_category += f" (HTTP {status_code})"
-
-        record = {
-            "file": file_name,
-            "ocr": ocr,
-            "error": error,
-            "error_category": error_category,
-            "response_id": response_id,
-            "tool_calls": tool_calls,
-            "validation_issues": validation_issues,
-            "source_validation_issues": (
-                validate_source_file(proposal, PROJECT_DIR / "sample_invoices" / file_name)
-                if proposal is not None else []
-            ),
-            "proposal": proposal.model_dump(mode="json") if proposal else None,
-            "raw_proposal": raw_proposal.model_dump(mode="json") if raw_proposal else None,
-            "score": _score_invoice(answer, proposal),
-        }
-        if previous is not None:
-            record["initial_error"] = previous.get("initial_error", previous["error"])
-            results["invoices"] = [
-                record if item["file"] == file_name else item
-                for item in results["invoices"]
-            ]
-        else:
+        # No harness-level retries: the adapter already owns the single failure retry.
+        database_settings = DatabaseSettings.from_environment() if args.check_catalog else None
+        results = {"format_version": 2, "run_utc": datetime.now(timezone.utc).isoformat(),
+                   "model": None, "rag_enabled": False, "tools": [], "invoices": []}
+        for index, answer in enumerate(answers, start=1):
+            print(f"[{index}/{len(answers)}] {answer['file']}", flush=True)
+            record = evaluate_invoice(answer, PROJECT_DIR / "sample_invoices" / answer["file"],
+                                      check_catalog=args.check_catalog, database_settings=database_settings)
             results["invoices"].append(record)
-        results["summary"] = _aggregate(results["invoices"])
-        RESULT_PATH.write_text(json.dumps(results, indent=2, ensure_ascii=False), encoding="utf-8")
-        print(
-            f"  exact fields: {sum(c['correct'] for c in record['score']['fields'].values())}"
-            f"/{sum(c['total'] for c in record['score']['fields'].values())}; "
-            f"error: {error or 'none'}",
-            flush=True,
-        )
-
-    if args.retry_failed:
-        results["retried_utc"] = datetime.now(timezone.utc).isoformat()
-        RESULT_PATH.write_text(json.dumps(results, indent=2, ensure_ascii=False), encoding="utf-8")
-    _write_report(results)
-    print(f"Saved {REPORT_PATH} and {RESULT_PATH}", flush=True)
+            results["model"] = record["model"] or results["model"]
+            results["rag_enabled"] = results["rag_enabled"] or record["rag_enabled"]
+            results["tools"] = sorted(set(results["tools"]) | set(record["configured_tools"]))
+            results["summary"] = _aggregate(results["invoices"])
+            _save_results(results, output_dir)
+    results["summary"] = _aggregate(results["invoices"])
+    _save_results(results, output_dir)
+    print(f"Saved new results under {output_dir}; historical artifacts were not overwritten.", flush=True)
 
 
 if __name__ == "__main__":

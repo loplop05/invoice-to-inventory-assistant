@@ -88,7 +88,7 @@ class RagClient:
             raise RagClientError(f"RAG service returned HTTP {error.code}.") from error
         except (URLError, TimeoutError) as error:
             raise RagClientError(
-                "RAG service is unavailable. Continue with SQL lookup or quarantine."
+                "RAG service is unavailable. Continue with invoice evidence; supplier context is advisory."
             ) from error
         except json.JSONDecodeError as error:
             raise RagClientError("RAG service returned invalid JSON.") from error
@@ -110,6 +110,14 @@ def create_rag_context_tool(client: RagClient | None = None) -> AgentTool:
     """Create a bounded agent tool for read-only supplier context."""
 
     active_client = client or RagClient()
+
+    def retrieve(arguments: dict[str, Any]) -> dict[str, Any]:
+        if set(arguments) != {"question"} or not isinstance(arguments["question"], str):
+            raise ValueError("Supplier context requires only a text question.")
+        if not arguments["question"].strip():
+            raise ValueError("Supplier context requires a nonempty question.")
+        return active_client.ask(arguments["question"].strip()).as_tool_result()
+
     return AgentTool(
         name="retrieve_supplier_context",
         description=(
@@ -127,5 +135,5 @@ def create_rag_context_tool(client: RagClient | None = None) -> AgentTool:
             "required": ["question"],
             "additionalProperties": False,
         },
-        handler=lambda arguments: active_client.ask(arguments["question"]).as_tool_result(),
+        handler=retrieve,
     )

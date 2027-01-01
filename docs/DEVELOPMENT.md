@@ -77,3 +77,53 @@ GitHub actually runs it. Running the application remains:
 ```powershell
 .\.venv\Scripts\python.exe -m streamlit run app.py
 ```
+
+## Phase 2 extraction and evaluation
+
+`invoice_app.agent_tools.build_invoice_agent(path, reading)` is the single shared
+factory for the workbench and evaluation. It registers a file-bound OCR retry for
+scanned invoices and advisory Public-RAG only when `RAG_ENABLED=true`. It does not
+inspect SQL configuration or register catalog, duplicate, posting, or quarantine
+tools. `check_invoice_catalog` runs the existing review matching rules in Python.
+It caches identical SQL reads within one catalog pass; a reviewer-requested refresh
+starts fresh. Approval still rechecks the database in the posting transaction.
+
+The extraction adapter has independent positive limits, configurable in `.env`:
+
+| Setting | Default | Counts |
+| --- | --- | --- |
+| `OPENAI_MAX_MODEL_CALLS` | 10 | Every Responses request, including failures and the one allowed retry. |
+| `OPENAI_MAX_TOOL_ROUNDS` | 8 | Tool-bearing response batches allowed before the final proposal. |
+| `OPENAI_MAX_TOOL_CALLS` | 16 | Accepted tool requests across all batches, including cached repeats. An oversized batch is rejected before executing it. |
+
+An identical tool name/JSON-argument pair reuses its earlier success or failure.
+If an entire batch repeats requests already seen in that extraction, extraction
+stops with a clear no-progress error. The workbench retains its per-invoice agent
+across an explicit extraction retry so repeated OCR requests reuse the original
+outcome and timestamps. OCR independently limits each scanned page to one extra
+450-DPI / PSM 6 attempt, even if that attempt fails. Numeric confidence never grants
+posting permission. Raw and normalized strict Pydantic proposals are retained.
+
+Run the Phase 2 checks only when authorized:
+
+```powershell
+.\.venv\Scripts\python.exe -m unittest tests.test_agent tests.test_extraction_flow tests.test_evaluation -v
+```
+
+Evaluation still requires separate authorization for real OCR, model, or SQL work.
+No sample evaluation was run during Phase 2. Future authorized runs use the same
+factory separately for each invoice. `--check-catalog` explicitly opts into read-only
+SQL observations; the default does not contact SQL. No evaluation path approves or
+posts an invoice. Reports separate known-answer correctness, field validation,
+source eligibility, observed catalog match readiness, and unobserved posting
+eligibility. Model/tool counts, retry counts, cache hits, full tool outcomes, and
+timestamps are retained even when extraction fails. Handler execution counts are
+distinct from model tool requests; they are not counts of inventory writes.
+
+The harness writes new `results.json` / `report.md` files in a unique
+`evaluation/runs/<UTC timestamp>/` directory. An explicit `--output-dir` must not
+already exist. `evaluation/latest_report.md`, `latest_results.json`, and the known
+answers remain historical artifacts. `--rescore-only --input-results <path>` writes
+a new report using saved proposals and observations, without OCR/API/SQL calls;
+retained observations are labeled historical. The superseded `--retry-failed` pass
+was removed: the adapter owns the single shared failure retry, as in the workbench.

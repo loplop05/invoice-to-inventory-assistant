@@ -7,26 +7,19 @@ from uuid import uuid4
 
 import streamlit as st
 
-from invoice_app.agent_tools import create_inventory_lookup_tools
-from invoice_app.database import DatabaseConfigurationError, DatabaseSettings
+from invoice_app.agent_tools import build_invoice_agent, check_invoice_catalog
 from invoice_app.document_reader import DocumentReadError, InvoiceReading, read_invoice
-from invoice_app.document_tools import create_ocr_retry_tool
-from invoice_app.invoice_agent import AgentRun, InvoiceAgentError, OpenAIInvoiceAgent
+from invoice_app.invoice_agent import AgentRun, InvoiceAgentError
 from invoice_app.invoice_models import EvidenceField, InvoiceLineProposal, InvoiceProposal
 from invoice_app.invoice_posting import InvoicePostingError
 from invoice_app.invoice_workflow import (
     InvoiceWorkflowError, WorkflowResult, process_extracted_invoice,
     quarantine_extracted_invoice, quarantine_failed_upload,
 )
-from invoice_app.inventory_lookup import (
-    check_duplicate, find_product_by_barcode, find_product_by_exact_name,
-    find_supplier, find_supplier_product_code,
-)
 from invoice_app.inventory_views import (
     InventoryViewError, load_inventory, load_invoice_details,
     load_invoice_history, search_catalog_products,
 )
-from invoice_app.rag_client import RagSettings, create_rag_context_tool
 
 
 st.set_page_config(
@@ -56,27 +49,15 @@ def _add_event(draft: dict, title: str, source: str, status: str, details: objec
     st.session_state["invoice_draft"] = draft
 
 
-def _run_lookup(draft: dict, title: str, callback):
-    started = _utc_now()
-    try:
-        result = callback()
-    except Exception as error:
-        _add_event(draft, title, "SQL Server request", "Failed", str(error),
-                   started_at=started, completed_at=_utc_now())
-        return None, str(error)
-    _add_event(draft, title, "SQL Server response", "Completed", result,
-               started_at=started, completed_at=_utc_now())
-    return result, None
-
-
-def _record_agent_tool_events(draft: dict, run: AgentRun) -> None:
+def _record_agent_tool_events(draft: dict, run: AgentRun | InvoiceAgentError) -> None:
     for call in run.tool_calls:
         _add_event(
             draft,
             f"Agent tool · {call.name}",
             "Invoice agent tool result",
-            "Failed" if call.error else "Completed",
-            {"arguments": call.arguments, "result": call.result, "error": call.error},
+            "Cached failure" if call.cached and call.error else
+            "Cached" if call.cached else "Failed" if call.error else "Completed",
+            {"arguments": call.arguments, "result": call.result, "error": call.error, "cached": call.cached},
             started_at=call.started_at,
             completed_at=call.completed_at,
         )
@@ -123,117 +104,28 @@ def _catalog_label(product: dict) -> str:
 
 
 def _catalog_checks(draft: dict, proposal: InvoiceProposal) -> None:
-    supplier_name = (proposal.supplier_name.value or "").strip()
-    supplier_id = None
-    supplier_error = None
-    suppliers = []
-    if supplier_name:
-        suppliers, supplier_error = _run_lookup(
-            draft, "Find supplier", lambda: find_supplier(supplier_name)
+    result = check_invoice_catalog(proposal)
+    for call in result.pop("lookup_calls"):
+        _add_event(
+            draft, call["title"], "Cached SQL outcome" if call["cached"] else "SQL Server response",
+            "Failed" if call["error"] else "Cached" if call["cached"] else "Completed",
+            {"result": call["result"], "error": call["error"], "cached": call["cached"]},
+            started_at=call["started_at"], completed_at=call["completed_at"],
         )
-        suppliers = suppliers or []
-        if supplier_error:
-            draft["lookup_errors"].append(f"Supplier lookup failed: {supplier_error}")
-        elif len(suppliers) == 1:
-            supplier_id = int(suppliers[0]["supplier_id"])
-        elif len(suppliers) > 1:
-            draft["lookup_errors"].append(
-                "Supplier name matches multiple catalog suppliers; resolve that record before approval."
-            )
-
-    duplicate = None
-    invoice_number = (proposal.invoice_number.value or "").strip()
-    if supplier_id and invoice_number:
-        duplicate, error = _run_lookup(
-            draft, "Check processed invoice duplicate",
-            lambda: check_duplicate(supplier_id, invoice_number),
-        )
-        if error:
-            draft["lookup_errors"].append(f"Duplicate check failed: {error}")
-
-    line_results = {}
-    for item in proposal.items:
-        number = item.line_number
-        errors, code_matches = [], []
-        sku = (item.supplier_sku.value or "").strip()
-        barcode = (item.barcode.value or "").strip()
-        if sku and supplier_id:
-            products, error = _run_lookup(
-                draft, f"Line {number}: look up supplier SKU",
-                lambda: find_supplier_product_code(supplier_id, sku),
-            )
-            if error:
-                errors.append(error)
-            else:
-                code_matches.extend(("supplier SKU", p) for p in (products or []))
-        elif sku and supplier_error:
-            errors.append(supplier_error)
-        if barcode:
-            products, error = _run_lookup(
-                draft, f"Line {number}: look up barcode",
-                lambda: find_product_by_barcode(barcode),
-            )
-            if error:
-                errors.append(error)
-            else:
-                code_matches.extend(("barcode", p) for p in (products or []))
-
-        ids = {int(p["product_id"]) for _, p in code_matches}
-        product, match_type, candidates, fields = None, None, [], []
-        status = "unmatched"
-        if len(ids) > 1:
-            status, candidates = "conflict", [p for _, p in code_matches]
-        elif ids:
-            product_id = next(iter(ids))
-            product = next(p for _, p in code_matches if int(p["product_id"]) == product_id)
-            types = sorted({kind for kind, p in code_matches if int(p["product_id"]) == product_id})
-            match_type = " + ".join(types)
-            if "supplier SKU" in types:
-                fields.append(f"Supplier SKU: {sku}")
-            if "barcode" in types:
-                fields.append(f"Barcode: {barcode}")
-            status, candidates = "matched", [product]
-        elif not errors and (item.product_name.value or "").strip():
-            name = item.product_name.value.strip()
-            candidates, error = _run_lookup(
-                draft, f"Line {number}: exact product-name lookup",
-                lambda: find_product_by_exact_name(name),
-            )
-            candidates = candidates or []
-            if error:
-                errors.append(error)
-            elif len(candidates) == 1:
-                product, match_type = candidates[0], "exact product name"
-                status, fields = "matched", [f"Normalized name: {name}"]
-            elif len(candidates) > 1:
-                status = "ambiguous"
-        if errors:
-            status = "lookup_error"
-        line_results[number] = {
-            "status": status, "match_type": match_type, "product": product,
-            "candidates": candidates, "matching_fields": fields, "lookup_errors": errors,
-        }
-
-    draft["supplier_id"] = supplier_id
-    draft["duplicate_result"] = duplicate
-    draft["match_results"] = line_results
+    draft.update(result)
     st.session_state["invoice_draft"] = draft
 
 
-def _build_invoice_agent(path: Path, reading: InvoiceReading) -> OpenAIInvoiceAgent:
-    tools = [create_ocr_retry_tool(path, reading)]
-    tools.extend(create_inventory_tools_if_configured())
-    if RagSettings.from_environment().enabled:
-        tools.append(create_rag_context_tool())
-    return OpenAIInvoiceAgent(tools=tuple(tools))
-
-
-def create_inventory_tools_if_configured() -> tuple:
+def _extract_draft(draft: dict) -> AgentRun:
+    """Keep one invoice-bound agent, including its OCR outcomes, on review retry."""
+    if draft.get("extraction_agent") is None:
+        draft["extraction_agent"] = build_invoice_agent(draft["stored_path"], draft["reading"])
     try:
-        settings = DatabaseSettings.from_environment()
-    except DatabaseConfigurationError:
-        return ()
-    return create_inventory_lookup_tools(settings)
+        return draft["extraction_agent"].extract(draft["reading"].text)
+    except InvoiceAgentError as error:
+        _record_agent_tool_events(draft, error)
+        _add_event(draft, "Extraction call counts", "Invoice agent", "Failed", error.usage)
+        raise
 
 
 def _start_invoice_review(uploaded_file, content: bytes, signature: str) -> None:
@@ -279,10 +171,10 @@ def _start_invoice_review(uploaded_file, content: bytes, signature: str) -> None
     started = _utc_now()
     try:
         with st.spinner("Extracting invoice fields…"):
-            agent_run = _build_invoice_agent(stored_path, reading).extract(reading.text)
+            agent_run = _extract_draft(draft)
         draft["agent_run"] = agent_run
         _add_event(draft, "Extract invoice fields", "OpenAI Responses API response", "Completed",
-                   {"response_id": agent_run.response_id, "tool_calls": len(agent_run.tool_calls),
+                   {"response_id": agent_run.response_id, "tool_calls": len(agent_run.tool_calls), "usage": agent_run.usage,
                     "validation_issues": list(agent_run.validation_issues)},
                    started_at=started, completed_at=_utc_now())
         _record_agent_tool_events(draft, agent_run)
@@ -319,11 +211,11 @@ def _retry_extraction(draft: dict) -> None:
     started = _utc_now()
     try:
         with st.spinner("Retrying invoice extraction…"):
-            run = _build_invoice_agent(Path(draft["stored_path"]), reading).extract(reading.text)
+            run = _extract_draft(draft)
         _reset_line_choices(draft, "A new extraction proposal replaced the previous line set.")
         draft["agent_run"], draft["agent_error"], draft["lookup_errors"] = run, None, []
         _add_event(draft, "Retry invoice extraction", "OpenAI Responses API response", "Completed",
-                   {"response_id": run.response_id, "tool_calls": len(run.tool_calls),
+                   {"response_id": run.response_id, "tool_calls": len(run.tool_calls), "usage": run.usage,
                     "validation_issues": list(run.validation_issues)},
                    started_at=started, completed_at=_utc_now())
         _record_agent_tool_events(draft, run)
@@ -376,13 +268,13 @@ def _retry_failed_upload(draft: dict) -> None:
     started = _utc_now()
     try:
         with st.spinner("Retrying invoice extraction…"):
-            run = _build_invoice_agent(path, reading).extract(reading.text)
+            run = _extract_draft(draft)
         _reset_line_choices(draft, "A retried extraction replaced the previous proposal.")
         draft["agent_run"] = run
         draft["lookup_errors"] = []
         _add_event(
             draft, "Retry invoice extraction", "OpenAI Responses API response", "Completed",
-            {"response_id": run.response_id, "tool_calls": len(run.tool_calls),
+            {"response_id": run.response_id, "tool_calls": len(run.tool_calls), "usage": run.usage,
              "validation_issues": list(run.validation_issues)},
             started_at=started, completed_at=_utc_now(),
         )
