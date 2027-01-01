@@ -7,19 +7,20 @@ from datetime import date
 from decimal import Decimal
 from typing import Any
 
-from invoice_app.database import DatabaseSettings, connect
+from invoice_app.database import DatabaseConfigurationError, DatabaseSettings, connect
 from invoice_app.inventory_lookup import (
     normalize_product_name, group_exact_names, match_products, apply_product_choice,
 )
 from invoice_app.inventory_service import generate_internal_sku
 from invoice_app.invoice_models import (
     CatalogProduct, InvoiceApproval, InvoiceLineProposal, InvoiceProposal,
-    validate_invoice_approval, validate_invoice_proposal,
+    validate_invoice_approval, validate_invoice_proposal, normalize_identifier,
 )
 from invoice_app.source_validation import validate_source_file
 from invoice_app.access import require_permission
 from invoice_app.review_drafts import lock_pending, finish_draft, terminal_path
-from invoice_app.storage.sql_store import LocalCursor, insert_returning, lock_hint, select_limited
+from invoice_app.storage.sql_store import LocalCursor, insert_returning, lock_hint, identifier_matches, validate_identifier_collisions
+from invoice_app.storage.base import StorageError
 
 
 class InvoicePostingError(RuntimeError):
@@ -67,14 +68,18 @@ def post_invoice(
         )
 
     supplier_name = _required_text(proposal.supplier_name.value)
-    invoice_number = _required_text(proposal.invoice_number.value)
+    invoice_number = proposal.invoice_number.value or ""  # Required above; store its original spelling/spacing.
     invoice_date = _parse_invoice_date(proposal.invoice_date.value)
 
-    connection = connect(settings)
+    try:
+        connection = connect(settings)
+    except (StorageError, DatabaseConfigurationError) as error:
+        raise InvoicePostingError(str(error)) from None
     try:
         cursor = connection.cursor()
         draft = lock_pending(cursor, draft_id, draft_version, path=stored_file_path,
                              proposal=proposal, approval=approval, settings=settings)
+        validate_identifier_collisions(cursor, lock=True)
         original_file_name = draft.original_name
         stored_file_path = terminal_path(draft, "Processed")
         supplier_id = _get_or_create_supplier(cursor, supplier_name)
@@ -204,6 +209,8 @@ def post_invoice(
             pass
         if isinstance(error, InvoicePostingError):
             raise
+        if isinstance(error, StorageError):
+            raise InvoicePostingError(str(error)) from error
         raise InvoicePostingError(
             "Posting did not return a confirmed result. Reload the saved draft before retrying; the file remains staged."
         ) from error
@@ -213,11 +220,10 @@ def post_invoice(
 
 def _get_or_create_supplier(cursor: Any, supplier_name: str) -> int:
     cursor.execute(
-        f"SELECT SupplierId FROM dbo.Suppliers{lock_hint(cursor)} "
-        "WHERE LOWER(LTRIM(RTRIM(SupplierName))) = LOWER(LTRIM(RTRIM(?)))",
-        supplier_name,
+        f"SELECT SupplierId, SupplierName FROM dbo.Suppliers{lock_hint(cursor)}",
     )
-    row = cursor.fetchone()
+    rows = identifier_matches([(r[0], r[1].strip()) for r in cursor], 1, supplier_name.strip(), "Supplier name")
+    row = rows[0] if rows else None
     if row is not None:
         return int(row[0])
 
@@ -225,15 +231,14 @@ def _get_or_create_supplier(cursor: Any, supplier_name: str) -> int:
 
 
 def _find_duplicate(cursor: Any, supplier_id: int, invoice_number: str) -> tuple[int, str] | None:
-    select_limited(cursor, "InvoiceId, Status",
-        f"FROM dbo.Invoices{lock_hint(cursor)} "
-        "WHERE SupplierId = ? AND InvoiceNumber = ? AND Status = 'Processed' "
+    cursor.execute(
+        f"SELECT InvoiceId, Status, InvoiceNumber FROM dbo.Invoices{lock_hint(cursor)} "
+        "WHERE SupplierId = ? AND Status = 'Processed' "
         "ORDER BY InvoiceId",
-        1,
         supplier_id,
-        invoice_number,
     )
-    row = cursor.fetchone()
+    rows = identifier_matches(cursor, 2, invoice_number, "Processed invoice number")
+    row = rows[0] if rows else None
     return None if row is None else (int(row[0]), str(row[1]))
 
 
@@ -338,7 +343,7 @@ def _use_existing_product(
         raise InvoicePostingError(
             f"The selected catalog product for line {line_number} is no longer active."
         )
-    if barcode is not None and product[1] and product[1] != barcode:
+    if barcode is not None and product[1] and normalize_identifier(product[1]) != normalize_identifier(barcode):
         raise InvoicePostingError(
             f"The catalog product for line {line_number} already has a different barcode."
         )
@@ -366,7 +371,7 @@ def _set_barcode_if_empty(
             f"The selected catalog product for line {line_number} is no longer active."
         )
     existing_barcode = product[1]
-    if existing_barcode and existing_barcode != barcode:
+    if existing_barcode and normalize_identifier(existing_barcode) != normalize_identifier(barcode):
         raise InvoicePostingError(
             f"The selected catalog product for line {line_number} already has a different barcode."
         )
@@ -385,24 +390,21 @@ def _set_barcode_if_empty(
 
 def _find_by_supplier_sku(cursor: Any, supplier_id: int, supplier_sku: str) -> list[tuple[Any, ...]]:
     cursor.execute(
-        "SELECT p.ProductId, p.InternalSKU "
+        "SELECT p.ProductId, p.InternalSKU, spc.SupplierSKU "
         f"FROM dbo.SupplierProductCodes AS spc{lock_hint(cursor)} "
         f"JOIN dbo.Products AS p{lock_hint(cursor)} "
         "ON p.ProductId = spc.ProductId "
-        "WHERE spc.SupplierId = ? AND spc.SupplierSKU = ?",
+        "WHERE spc.SupplierId = ?",
         supplier_id,
-        supplier_sku,
     )
-    return list(cursor.fetchall())
+    return identifier_matches(cursor, 2, supplier_sku, "Supplier SKU")
 
 
 def _find_by_barcode(cursor: Any, barcode: str) -> list[tuple[Any, ...]]:
     cursor.execute(
-        f"SELECT ProductId, InternalSKU FROM dbo.Products{lock_hint(cursor)} "
-        "WHERE Barcode = ?",
-        barcode,
+        f"SELECT ProductId, InternalSKU, Barcode FROM dbo.Products{lock_hint(cursor)}",
     )
-    return list(cursor.fetchall())
+    return identifier_matches(cursor, 2, barcode, "Barcode")
 
 
 def _load_name_matches(cursor: Any, product_names: list[str]) -> dict[str, list]:
@@ -421,20 +423,20 @@ def _save_supplier_mapping(
     supplier_sku: str,
     source_invoice_id: int,
 ) -> None:
+    cursor.execute(f"SELECT SupplierProductCodeId, ProductId, SupplierSKU FROM dbo.SupplierProductCodes{lock_hint(cursor)} WHERE SupplierId = ?", supplier_id)
+    existing = identifier_matches(cursor, 2, supplier_sku, "Supplier SKU")
+    if existing:
+        if int(existing[0][1]) != product_id:
+            raise InvoicePostingError("The supplier SKU already maps to another product; nothing was merged.")
+        return  # Keep its original spelling and successful source provenance.
     cursor.execute(
         "INSERT INTO dbo.SupplierProductCodes "
         "(SupplierId, ProductId, SupplierSKU, SourceInvoiceId) "
-        "SELECT ?, ?, ?, ? "
-        "WHERE NOT EXISTS ("
-        "SELECT 1 FROM dbo.SupplierProductCodes "
-        "WHERE SupplierId = ? AND SupplierSKU = ?"
-        ")",
+        "VALUES (?, ?, ?, ?)",
         supplier_id,
         product_id,
         supplier_sku,
         source_invoice_id,
-        supplier_id,
-        supplier_sku,
     )
 
 
@@ -446,8 +448,8 @@ def _required_text(value: str | None) -> str:
 
 
 def _optional_text(value: str | None) -> str | None:
-    text = (value or "").strip()
-    return text or None
+    # Item identifiers retain their source spelling, punctuation and spacing.
+    return value if value and value.strip() else None
 
 
 def _required_decimal(value: str | None, label: str) -> Decimal:

@@ -12,6 +12,7 @@ from pathlib import Path
 import tempfile
 from uuid import uuid4
 from zipfile import ZipFile
+from sqlite3 import IntegrityError
 
 from invoice_app.storage.base import StorageError, StoreOperations
 from invoice_app.storage.sql_store import TABLES, LocalConnection, initialize_sqlite, open_sqlite
@@ -84,8 +85,12 @@ def import_state(raw, state):
         if raw.execute("PRAGMA dbo.foreign_key_check").fetchone():
             raise StorageError("Inventory contains broken references.")
         raw.commit()
-    except Exception:
+    except Exception as error:
         raw.rollback()
+        if isinstance(error, IntegrityError):
+            keys = ("InternalSkuKey", "BarcodeKey", "SupplierSkuKey", "InvoiceNumberKey")
+            reason = "Identifier normalization collision" if any(key in str(error) for key in keys) else "Inventory constraint validation failed"
+            raise StorageError(f"{reason}: {error}. Resolve the records; nothing was merged.") from None
         raise
 
 

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from typing import Any
-from invoice_app.storage.sql_store import LocalCursor
+from invoice_app.storage.sql_store import LocalCursor, identifier_matches, lock_hint
 
 
 def generate_internal_sku(connection: Any) -> str:
@@ -27,10 +27,9 @@ def generate_internal_sku(connection: Any) -> str:
 
         candidate = f"NEW-{next_number:06d}"
         cursor.execute(
-            "SELECT 1 FROM dbo.Products WHERE InternalSKU = ?",
-            candidate,
+            f"SELECT ProductId, InternalSKU FROM dbo.Products{lock_hint(cursor)}",
         )
-        if cursor.fetchone() is None:
+        if not identifier_matches(cursor, 1, candidate, "Internal SKU"):
             return candidate
 
     raise RuntimeError("Could not find an unused internal SKU after ten attempts.")

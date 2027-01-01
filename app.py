@@ -88,8 +88,8 @@ def _render_saved_reviews() -> None:
 def _field_text(field: EvidenceField | None) -> str:
     if field is None:
         return "—"
-    value = (field.value or "").strip()
-    return value if value else "—"
+    value = field.value or ""
+    return value if value.strip() else "—"
 
 
 def _line_total(item: InvoiceLineProposal) -> str:

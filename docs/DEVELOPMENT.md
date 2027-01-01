@@ -11,7 +11,11 @@ The CI configuration now does this too; it has not been run in this phase.
 New local-source contracts in `tests/test_posting.py` use disposable SQLite/JSON/
 Excel files and fictional proposals, with source/OCR/API access replaced. They
 cover posting, duplicates, rollback, price preservation, recovery, quarantine,
-source binding and file conflicts; they are authored and **unrun**. They do not
+source binding and file conflicts; they are authored and **unrun**. Case-policy
+coverage now includes mixed-case duplicate/SKU/barcode matches across all local
+adapters, literal identifier preservation, scoped collision failures and locked
+SQL-fact collision checks. Existing recording fixtures were adjusted to the new
+read shapes. No test was run while completing this policy. These checks do not
 establish OCR correctness, SQL Server locking or native browser acceptance.
 
 The Phase 1 supported setup is **Windows x64, CPython 3.11**. The local check uses

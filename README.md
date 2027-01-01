@@ -2,12 +2,11 @@
 
 A beginner-friendly Python/Streamlit MVP with selectable local or SQL Server inventory storage.
 
-V2 Phase 2 stages SQLite, JSON and Excel adapters alongside SQL Server. It is
-**BLOCKED** pending a consistent letter-case rule for invoice numbers/item
-identifiers: existing SQL queries inherit the database collation, while local
-keys currently use case-sensitive equality. New local adapters are not approved
-for operational use until this decision is resolved. No V2 runtime, storage or
-posting check has been run; the setup instructions below describe the staged code.
+V2 Phase 2 implements SQLite, JSON and Excel adapters alongside SQL Server.
+Implementation is **complete; verification is pending**. Invoice numbers and item
+identifiers share one case-insensitive policy, confirmed on 2027-01-02. No V2
+runtime, storage or posting check has been run; authorize disposable-source
+acceptance before operational use.
 `REFACTOR_V2.md` is the current tracker. Historical SQL acceptance below describes
 the V1 implementation, not acceptance of these changes.
 
@@ -190,6 +189,32 @@ before relying on the new adapters; they have not been runtime-verified.
 Implementation references: [Python sqlite3](https://docs.python.org/3.11/library/sqlite3.html),
 [openpyxl](https://openpyxl.readthedocs.io/en/stable/tutorial.html), and
 [filelock](https://github.com/tox-dev/filelock). No ORM or fuzzy matcher was added.
+
+Identifier comparisons use `normalize_identifier` in `invoice_models.py`, based
+only on Python's [casefold](https://docs.python.org/3.11/library/stdtypes.html#str.casefold).
+Original invoice numbers, supplier SKUs, barcodes and internal SKUs stay unchanged
+for display, evidence and history. Zeros, punctuation and spaces remain
+significant: `00Ab-  C` matches `00aB-  c`, but differs from `0Ab-  C` or
+`00Ab- C`. Supplier names retain their existing surrounding-whitespace trimming.
+Python compares the original stored identifier values in every adapter, including
+SQL Server, rather than relying on SQL `LOWER`, `LIKE` or database collation.
+Search results are bounded; identifier/collision checks stream catalog/history
+facts and may cost more on a large source. No fuzzy matching or normalized-value
+rewrite is performed.
+
+Posting scans existing internal SKUs, barcodes, supplier-scoped SKUs and
+processed supplier/invoice-number pairs for normalization collisions before
+writes. Inactive products participate; duplicate/quarantine history rows do not
+create false processed-invoice collisions. Multiple existing records that fold
+to one key block the operation and identify the conflicting records, even if
+their product IDs agree. Nothing is merged or repaired automatically. Catalog
+views also report collisions; JSON/Excel imports fail on conflicting constraints.
+SQLite's fresh schema additionally has deterministic normalized unique indexes.
+Existing SQL Server schema/indexes are retained; its transaction holds coarse
+range locks while Python checks the shared keys. Existing local schemas use the
+same locked Python checks without automatic schema changes. Legacy provider
+constraints may reject additional value pairs; a rejection rolls back rather
+than being interpreted as a duplicate or silently skipping a mapping.
 
 ## Controlled operation and optional context
 

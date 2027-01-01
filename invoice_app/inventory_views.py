@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 from invoice_app.database import DatabaseSettings, connect
-from invoice_app.invoice_models import CatalogProduct
-from invoice_app.storage.sql_store import select_limited
+from invoice_app.invoice_models import CatalogProduct, normalize_identifier
+from invoice_app.storage.sql_store import select_limited, validate_identifier_collisions
+from invoice_app.storage.base import StorageError
 
 
 class InventoryViewError(RuntimeError):
@@ -27,6 +28,7 @@ def load_inventory(
     try:
         with connect(settings) as connection:
             cursor = connection.cursor()
+            validate_identifier_collisions(cursor)
             select_limited(cursor,
                 "InternalSKU, ProductName, Barcode, QuantityOnHand, PurchaseCost, SellingPrice",
                 "FROM dbo.Products WHERE IsActive = 1 "
@@ -35,7 +37,8 @@ def load_inventory(
             )
             rows = cursor.fetchall()
     except Exception as error:
-        raise InventoryViewError("Inventory could not be loaded. Check the selected source, setup and file locks.") from error
+        message = str(error) if isinstance(error, StorageError) else "Inventory could not be loaded. Check the selected source, setup and file locks."
+        raise InventoryViewError(message) from error
     return [
         {
             "Internal SKU": row[0],
@@ -63,25 +66,22 @@ def search_catalog_products(
     if not 1 <= limit <= 100:
         raise ValueError("Catalog search limit must be between 1 and 100.")
 
-    escaped = search.replace("!", "!!").replace("%", "!%").replace("_", "!_")
-    pattern = f"%{escaped}%"
+    key = normalize_identifier(search)
     try:
         with connect(settings) as connection:
             cursor = connection.cursor()
-            select_limited(cursor,
-                "ProductId, InternalSKU, ProductName, Barcode, QuantityOnHand, PurchaseCost",
-                "FROM dbo.Products WHERE IsActive = 1 AND ("
-                "ProductName LIKE ? ESCAPE '!' OR InternalSKU LIKE ? ESCAPE '!' "
-                "OR Barcode LIKE ? ESCAPE '!') "
-                "ORDER BY ProductName, ProductId",
-                limit,
-                pattern,
-                pattern,
-                pattern,
-            )
-            rows = cursor.fetchall()
+            validate_identifier_collisions(cursor)
+            cursor.execute("SELECT ProductId, InternalSKU, ProductName, Barcode, QuantityOnHand, PurchaseCost "
+                           "FROM dbo.Products WHERE IsActive = 1 ORDER BY ProductName, ProductId")
+            rows = []
+            for row in cursor:
+                if any(key in normalize_identifier(row[column]) for column in (1, 2, 3)):
+                    rows.append(row)
+                    if len(rows) == limit:
+                        break
     except Exception as error:
-        raise InventoryViewError("Catalog search could not be completed in the selected inventory source.") from error
+        message = str(error) if isinstance(error, StorageError) else "Catalog search could not be completed in the selected inventory source."
+        raise InventoryViewError(message) from error
 
     return [CatalogProduct(int(row[0]), row[1], row[2], row[3],
                            None if row[4] is None else str(row[4]),

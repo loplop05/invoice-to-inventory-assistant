@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING
 from uuid import uuid4
 
 from invoice_app.storage.base import StorageError, StoreOperations
+from invoice_app.invoice_models import normalize_identifier
 
 if TYPE_CHECKING:
     from invoice_app.database import DatabaseSettings
@@ -101,6 +102,11 @@ CREATE TABLE dbo.ReviewDrafts (
     CHECK((Status IN ('Uploaded','PendingReview') AND InvoiceId IS NULL AND TargetPath IS NULL)
        OR (Status IN ('Processed','Duplicate','Quarantined') AND InvoiceId IS NOT NULL AND TargetPath IS NOT NULL)));
 CREATE INDEX dbo.DraftStatus ON ReviewDrafts(Status,UpdatedAt);
+CREATE UNIQUE INDEX dbo.InternalSkuKey ON Products(normalize_identifier(InternalSKU));
+CREATE UNIQUE INDEX dbo.BarcodeKey ON Products(normalize_identifier(Barcode)) WHERE Barcode IS NOT NULL;
+CREATE UNIQUE INDEX dbo.SupplierSkuKey ON SupplierProductCodes(SupplierId,normalize_identifier(SupplierSKU));
+CREATE UNIQUE INDEX dbo.InvoiceNumberKey ON Invoices(SupplierId,normalize_identifier(InvoiceNumber))
+    WHERE Status='Processed' AND SupplierId IS NOT NULL AND InvoiceNumber IS NOT NULL;
 """
 
 TABLES = ("StoreMetadata", "InternalSkuSequence", "Suppliers", "Products", "Invoices",
@@ -113,6 +119,7 @@ def open_sqlite(path=":memory:"):
         connection.create_function("SYSUTCDATETIME", 0, lambda: datetime.now(timezone.utc).isoformat())
         connection.create_function("valid_decimal", 3, valid_decimal, deterministic=True)
         connection.create_function("decimal_add", 2, decimal_add, deterministic=True)
+        connection.create_function("normalize_identifier", 1, normalize_identifier, deterministic=True)
         connection.execute("PRAGMA foreign_keys=ON")
         if path == ":memory:":
             target = path
@@ -264,3 +271,45 @@ def cursor_identity(cursor, settings=None):
         return cursor.connection.identity
     from invoice_app.storage.base import source_identity
     return source_identity(settings)
+
+
+def identifier_matches(rows, column, value, label):
+    """Compare original stored values with exactly the same policy everywhere."""
+    key = normalize_identifier(value)
+    matches = [row for row in rows if normalize_identifier(row[column]) == key]
+    if len(matches) > 1:
+        ids = ", ".join(str(row[0]) for row in matches[:10])
+        raise StorageError(f"{label} normalization collision in records {ids}. Resolve the catalog/history records; nothing was merged.")
+    return matches
+
+
+def require_unique_identifiers(rows, column, label, *, scope=None):
+    seen = {}
+    for row in rows:
+        if row[column] is None:
+            continue
+        key = (row[scope] if scope is not None else None, normalize_identifier(row[column]))
+        if key in seen:
+            raise StorageError(f"{label} normalization collision in records {seen[key]} and {row[0]}. Resolve the records; nothing was merged.")
+        seen[key] = row[0]
+
+
+def validate_identifier_collisions(cursor, *, lock=False):
+    """Read-only collision gate. Posting holds these facts until commit/rollback.
+
+    Scans deliberately avoid SQL text equality, LOWER and provider collations.
+    The MVP uses coarse SQL Server range locks rather than new SQL migrations.
+    """
+    hint = lock_hint(cursor) if lock else ""
+    cursor.execute(f"SELECT SupplierId, SupplierName FROM dbo.Suppliers{hint}")
+    suppliers = [(row[0], row[1].strip()) for row in cursor]
+    require_unique_identifiers(suppliers, 1, "Supplier name")
+    cursor.execute(f"SELECT InvoiceId, SupplierId, InvoiceNumber FROM dbo.Invoices{hint} "
+                   "WHERE Status = 'Processed' AND SupplierId IS NOT NULL AND InvoiceNumber IS NOT NULL")
+    require_unique_identifiers(cursor, 2, "Processed invoice number", scope=1)
+    cursor.execute(f"SELECT ProductId, InternalSKU, Barcode FROM dbo.Products{hint}")
+    products = list(cursor)
+    require_unique_identifiers(products, 1, "Internal SKU")
+    require_unique_identifiers(products, 2, "Barcode")
+    cursor.execute(f"SELECT SupplierProductCodeId, SupplierId, SupplierSKU FROM dbo.SupplierProductCodes{hint}")
+    require_unique_identifiers(cursor, 2, "Supplier SKU", scope=1)

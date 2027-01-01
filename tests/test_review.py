@@ -132,18 +132,21 @@ class ReviewTests(OfflineTestCase):
         self.assertEqual(draft.events[0]["details"]["results"][0]["Product ID"], 5)
         self.assertEqual(draft.events[0]["details"]["results"][0]["Product"], "Blue Pen")
 
-    def test_catalog_search_keeps_bounded_parameterized_sql_and_typed_values(self):
+    def test_catalog_search_keeps_bounded_results_literal_text_and_typed_values(self):
         connection = MagicMock()
         cursor = connection.__enter__.return_value.cursor.return_value
-        cursor.fetchall.return_value = [(5, "EXISTING-5", "Blue Pen", None, "3.0000", "0.1000")]
-        with patch.object(inventory_views, "connect", return_value=connection) as sql:
+        cursor.__iter__.side_effect = lambda: iter([(5, "EXISTING-5", "Blue %_! Pen", None, "3.0000", "0.1000"),
+                                                  (6, "EXISTING-6", "Another %_! Pen", None, "1", "1")])
+        with patch.object(inventory_views, "connect", return_value=connection) as sql, \
+                patch.object(inventory_views, "validate_identifier_collisions"):
             self.assertEqual(inventory_views.search_catalog_products("x"), [])
             sql.assert_not_called()
-            products = inventory_views.search_catalog_products("%_!", limit=10)
+            products = inventory_views.search_catalog_products("%_!", limit=1)
         query, *parameters = cursor.execute.call_args.args
         self.assertIn("WHERE IsActive = 1", query)
-        self.assertEqual(parameters, [10, "%!%!_!!%", "%!%!_!!%", "%!%!_!!%"])
-        self.assertEqual(products, [replace(PEN, quantity_on_hand="3.0000", purchase_cost="0.1000")])
+        self.assertEqual(parameters, [])
+        self.assertNotIn("%_!", query)
+        self.assertEqual(products, [replace(PEN, product_name="Blue %_! Pen", quantity_on_hand="3.0000", purchase_cost="0.1000")])
 
     def test_upload_stages_safe_unique_names_and_preserves_unregistered_bytes(self):
         # Disposable non-invoice bytes only; the real SQL registrar is replaced.

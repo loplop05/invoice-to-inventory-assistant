@@ -115,7 +115,7 @@ class QuarantineWriteTests(OfflineTestCase):
                 folder.__truediv__.return_value = target
                 connection = MagicMock()
                 cursor = connection.cursor.return_value
-                cursor.fetchone.side_effect = [None, (11,)]
+                cursor.fetchone.side_effect = [(11,)]
                 if fail_commit:
                     connection.commit.side_effect = RuntimeError("forced failure")
                 with patch.object(quarantine, "_safe_inbox_file", return_value=source), \

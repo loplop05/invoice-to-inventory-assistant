@@ -70,14 +70,19 @@ class NameBatchTests(OfflineTestCase):
         connection, cursor = MagicMock(), MagicMock()
         connection.cursor.return_value = cursor
         cursor.rowcount = 1
-        cursor.__iter__.side_effect = lambda: iter(catalog)
+        def rows():
+            query = cursor.execute.call_args.args[0]
+            if "SELECT SupplierId, SupplierName" in query:
+                return iter([(2, "Example Supplies")])
+            if "SELECT InvoiceId" in query or "FROM dbo.SupplierProductCodes" in query:
+                return iter([])
+            if "SELECT ProductId, InternalSKU, Barcode" in query:
+                return iter([(row[0], row[1], None) for row in catalog])
+            return iter(catalog)
+        cursor.__iter__.side_effect = rows
         cursor.fetchall.return_value = catalog
         def fetchone():
             query, *parameters = cursor.execute.call_args.args
-            if "SELECT SupplierId" in query:
-                return (2,)
-            if "SELECT TOP 1 InvoiceId" in query:
-                return None
             if "INSERT INTO dbo.Invoices" in query:
                 return (10,)
             if "INSERT INTO dbo.Products" in query:
@@ -110,7 +115,7 @@ class NameBatchTests(OfflineTestCase):
         self.assertEqual(sum("SELECT ProductId, Barcode" in q for q in queries), 3)
         self.assertEqual(sum("SET QuantityOnHand" in q for q in queries), 3)
         self.assertEqual(result.line_count, 3)
-        self.assertEqual(len(queries), 14)  # Before: 16 with three separate name scans.
+        self.assertEqual(len(queries), 18)  # Includes four locked normalization-collision scans.
         connection.commit.assert_called_once()
         connection.rollback.assert_not_called()
 

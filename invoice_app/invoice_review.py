@@ -14,7 +14,7 @@ from uuid import uuid4
 from invoice_app.access import AccessDenied, require_permission
 from invoice_app.document_reader import DocumentReadError, InvoiceReading, read_invoice
 from invoice_app.invoice_agent import AgentRun, InvoiceAgentError, OpenAIInvoiceAgent, build_invoice_agent
-from invoice_app.invoice_models import CatalogProduct, InvoiceApproval, InvoiceProposal, ProductMatch
+from invoice_app.invoice_models import CatalogProduct, InvoiceApproval, InvoiceProposal, ProductMatch, normalize_identifier
 from invoice_app.inventory_lookup import apply_product_choice
 from invoice_app.inventory_views import InventoryViewError, load_invoice_details
 from invoice_app.invoice_workflow import (
@@ -471,8 +471,8 @@ def review_counts(draft: ReviewState, run: AgentRun) -> tuple[int, int, int]:
 
 
 def compatible_products(products: list[CatalogProduct], barcode: str | None) -> list[CatalogProduct]:
-    code = (barcode or "").strip()
-    return [product for product in products if not code or not product.barcode or product.barcode == code]
+    code = normalize_identifier(barcode) if barcode and barcode.strip() else ""
+    return [product for product in products if not code or not product.barcode or normalize_identifier(product.barcode) == code]
 
 
 def search_line_catalog(draft: ReviewState, number: int, query: str) -> None:

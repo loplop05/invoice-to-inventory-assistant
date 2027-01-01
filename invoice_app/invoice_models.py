@@ -149,6 +149,15 @@ def _is_ean13(value: str) -> bool:
     return check_digit == int(value[-1])
 
 
+def normalize_identifier(value: str | None) -> str:
+    """Comparison key only: preserve zeros, punctuation and every space.
+
+    Never store this key in place of the original identifier/evidence. Casefold
+    is shared by all backends instead of relying on database collations.
+    """
+    return (value or "").casefold()
+
+
 def normalize_invoice_codes(proposal: InvoiceProposal) -> InvoiceProposal:
     """Put a valid EAN-13 code in barcode, keeping its source evidence."""
 

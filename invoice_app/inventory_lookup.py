@@ -12,7 +12,7 @@ from typing import Any
 from invoice_app.database import DatabaseSettings, connect
 from invoice_app.invoice_agent import ToolCallRecord
 from invoice_app.invoice_models import CatalogCheck, CatalogProduct, InvoiceProposal, ProductMatch
-from invoice_app.storage.sql_store import select_limited
+from invoice_app.storage.sql_store import identifier_matches
 
 
 def normalize_product_name(value: str) -> str:
@@ -34,13 +34,11 @@ def find_supplier(
         cursor = connection.cursor()
         cursor.execute(
             "SELECT SupplierId, SupplierName "
-            "FROM dbo.Suppliers "
-            "WHERE LOWER(LTRIM(RTRIM(SupplierName))) = LOWER(LTRIM(RTRIM(?)))",
-            supplier_name,
+            "FROM dbo.Suppliers",
         )
         return [
-            {"supplier_id": row[0], "supplier_name": row[1]}
-            for row in cursor.fetchall()
+            {"supplier_id": row[0], "supplier_name": row[2]}
+            for row in identifier_matches([(r[0], r[1].strip(), r[1]) for r in cursor], 1, supplier_name.strip(), "Supplier name")
         ]
 
 
@@ -68,12 +66,14 @@ def find_product_by_barcode(
         cursor = connection.cursor()
         cursor.execute(
             "SELECT ProductId, InternalSKU, ProductName, Barcode, "
-            "QuantityOnHand, PurchaseCost, SellingPrice "
-            "FROM dbo.Products "
-            "WHERE IsActive = 1 AND Barcode = ?",
-            barcode.strip(),
+            "QuantityOnHand, PurchaseCost, SellingPrice, IsActive "
+            "FROM dbo.Products",
         )
-        return [_product_row(row) for row in cursor.fetchall()]
+        rows = identifier_matches(cursor, 3, barcode, "Barcode")
+        if rows and not rows[0][7]:
+            from invoice_app.storage.base import StorageError
+            raise StorageError("The matching barcode belongs to an inactive product.")
+        return [_product_row(row) for row in rows]
 
 
 def find_supplier_product_code(
@@ -90,15 +90,17 @@ def find_supplier_product_code(
         cursor.execute(
             "SELECT p.ProductId, p.InternalSKU, p.ProductName, p.Barcode, "
             "p.QuantityOnHand, p.PurchaseCost, p.SellingPrice, "
-            "spc.SupplierSKU "
+            "spc.SupplierSKU, p.IsActive "
             "FROM dbo.SupplierProductCodes AS spc "
             "JOIN dbo.Products AS p ON p.ProductId = spc.ProductId "
-            "WHERE p.IsActive = 1 AND spc.SupplierId = ? AND spc.SupplierSKU = ?",
+            "WHERE spc.SupplierId = ?",
             supplier_id,
-            supplier_code.strip(),
         )
         results = []
-        for row in cursor.fetchall():
+        for row in identifier_matches(cursor, 7, supplier_code, "Supplier SKU"):
+            if not row[8]:
+                from invoice_app.storage.base import StorageError
+                raise StorageError("The matching supplier SKU belongs to an inactive product.")
             product = _product_row(row)
             product["supplier_sku"] = row[7]
             results.append(product)
@@ -160,10 +162,10 @@ def check_duplicate(
         return {"is_duplicate": False, "existing_invoice": None}
 
     query = (
-        "FROM dbo.Invoices "
-        "WHERE SupplierId = ? AND InvoiceNumber = ? AND Status = 'Processed'"
+        "SELECT InvoiceId, SupplierId, InvoiceNumber, Status, UploadedAt FROM dbo.Invoices "
+        "WHERE SupplierId = ? AND Status = 'Processed'"
     )
-    parameters: list[Any] = [supplier_id, invoice_number.strip()]
+    parameters: list[Any] = [supplier_id]
     if exclude_invoice_id is not None:
         query += " AND InvoiceId <> ?"
         parameters.append(exclude_invoice_id)
@@ -171,8 +173,9 @@ def check_duplicate(
 
     with connect(settings) as connection:
         cursor = connection.cursor()
-        select_limited(cursor, "InvoiceId, SupplierId, InvoiceNumber, Status, UploadedAt", query, 1, *parameters)
-        row = cursor.fetchone()
+        cursor.execute(query, parameters)
+        rows = identifier_matches(cursor, 2, invoice_number, "Processed invoice number")
+        row = rows[0] if rows else None
 
     if row is None:
         return {"is_duplicate": False, "existing_invoice": None}
@@ -295,7 +298,7 @@ def check_invoice_catalog(
             errors.append("Supplier name matches multiple catalog suppliers; resolve that record before approval.")
 
     duplicate = None
-    invoice_number = (proposal.invoice_number.value or "").strip()
+    invoice_number = proposal.invoice_number.value or ""
     if supplier_id and invoice_number:
         duplicate, error = lookup("Check processed invoice duplicate", check_duplicate, supplier_id, invoice_number)
         if error:
@@ -305,8 +308,8 @@ def check_invoice_catalog(
     for item in proposal.items:
         number = item.line_number
         line_errors, code_matches = [], []
-        sku = (item.supplier_sku.value or "").strip()
-        barcode = (item.barcode.value or "").strip()
+        sku = item.supplier_sku.value or ""
+        barcode = item.barcode.value or ""
         if sku and supplier_id:
             products, error = lookup(f"Line {number}: look up supplier SKU", find_supplier_product_code, supplier_id, sku)
             if error:

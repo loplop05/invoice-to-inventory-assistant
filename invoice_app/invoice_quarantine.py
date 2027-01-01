@@ -7,11 +7,12 @@ from datetime import date
 from pathlib import Path
 from typing import Any, Sequence
 
-from invoice_app.database import DatabaseSettings, connect
+from invoice_app.database import DatabaseConfigurationError, DatabaseSettings, connect
 from invoice_app.invoice_models import InvoiceProposal
 from invoice_app.access import require_permission
 from invoice_app.review_drafts import lock_pending, finish_draft, terminal_path
-from invoice_app.storage.sql_store import insert_returning
+from invoice_app.storage.sql_store import insert_returning, identifier_matches, lock_hint
+from invoice_app.storage.base import StorageError
 
 
 PROJECT_DIR = Path(__file__).resolve().parent.parent
@@ -55,7 +56,10 @@ def quarantine_invoice(
     invoice_number = _optional_text(proposal.invoice_number.value) if proposal else None
     invoice_date = _optional_date(proposal.invoice_date.value) if proposal else None
 
-    connection = connect(settings)
+    try:
+        connection = connect(settings)
+    except (StorageError, DatabaseConfigurationError) as error:
+        raise InvoiceQuarantineError(str(error)) from None
     try:
         cursor = connection.cursor()
         draft = lock_pending(cursor, draft_id, draft_version, path=source_file, proposal=proposal, settings=settings)
@@ -96,6 +100,8 @@ def quarantine_invoice(
             pass
         if isinstance(error, InvoiceQuarantineError):
             raise
+        if isinstance(error, StorageError):
+            raise InvoiceQuarantineError(str(error)) from error
         raise InvoiceQuarantineError(
             "Quarantine did not return a confirmed result. Reload the saved draft before retrying; the file remains staged."
         ) from error
@@ -117,21 +123,19 @@ def _find_existing_supplier(cursor: Any, supplier_name: str | None) -> int | Non
     if not supplier_name:
         return None
     cursor.execute(
-        "SELECT SupplierId FROM dbo.Suppliers "
-        "WHERE LOWER(LTRIM(RTRIM(SupplierName))) = LOWER(LTRIM(RTRIM(?)))",
-        supplier_name,
+        f"SELECT SupplierId, SupplierName FROM dbo.Suppliers{lock_hint(cursor)}",
     )
-    row = cursor.fetchone()
+    rows = identifier_matches([(r[0], r[1].strip()) for r in cursor], 1, supplier_name.strip(), "Supplier name")
+    row = rows[0] if rows else None
     return None if row is None else int(row[0])
 
 
 def _optional_text(value: str | None) -> str | None:
-    text = (value or "").strip()
-    return text or None
+    return value if value and value.strip() else None
 
 
 def _optional_date(value: str | None) -> date | None:
-    text = _optional_text(value)
+    text = (value or "").strip()
     if not text:
         return None
     try:

@@ -22,8 +22,11 @@ class PostingTests(OfflineTestCase):
         self.cursor = self.connection.cursor.return_value
         self.cursor.__iter__.side_effect = lambda: iter(self.cursor.fetchall())
         self.cursor.rowcount = 1
-        self.cursor.fetchone.side_effect = [(2,), None, (10,), (5, None), (5, None)]
-        self.cursor.fetchall.return_value = [(5, "EXISTING-5")]
+        self.cursor.fetchone.side_effect = [(10,), (5, None), (5, None)]
+        self.catalog_rows = [(5, "EXISTING-5", "PEN-1")]
+        self.barcode_rows = []
+        self.duplicate_rows = []
+        self.cursor.fetchall.side_effect = self.rows
         self.connect = self.enterContext(patch("invoice_app.invoice_posting.connect", return_value=self.connection))
         self.source_check = self.enterContext(patch("invoice_app.invoice_posting.validate_source_file", return_value=[]))
         self.draft_lock = self.enterContext(patch.object(posting, "lock_pending", return_value=SimpleNamespace(
@@ -44,6 +47,18 @@ class PostingTests(OfflineTestCase):
     def statements(self):
         return [call.args for call in self.cursor.execute.call_args_list]
 
+    def rows(self):
+        query = self.cursor.execute.call_args.args[0]
+        if "SELECT SupplierId, SupplierName" in query:
+            return [(2, "Example Supplies")]
+        if "SELECT InvoiceId, Status, InvoiceNumber" in query:
+            return self.duplicate_rows
+        if "SELECT ProductId, InternalSKU, Barcode" in query:
+            return [(row[0], row[1], None) for row in self.catalog_rows] + self.barcode_rows
+        if "SELECT p.ProductId, p.InternalSKU" in query:
+            return self.catalog_rows
+        return []
+
     def test_validation_and_source_failures_happen_before_connection(self):
         draft = proposal()
         draft.items[0].quantity = field("0")
@@ -59,17 +74,17 @@ class PostingTests(OfflineTestCase):
         result = self.post(create_new_line_numbers=[])
         self.assertEqual((result.status, result.invoice_id, result.line_count), ("Processed", 10, 1))
         statements = self.statements()
-        duplicate_query = next(args for args in statements if "SELECT TOP 1 InvoiceId" in args[0])
+        duplicate_query = next(args for args in statements if "SELECT InvoiceId, Status, InvoiceNumber" in args[0])
         self.assertIn("UPDLOCK, HOLDLOCK", duplicate_query[0])
         self.assertIn("Status = 'Processed'", duplicate_query[0])
-        self.assertEqual(duplicate_query[1:], (2, "INV-42"))
+        self.assertEqual(duplicate_query[1:], (2,))
         stock = next(args for args in statements if "SET QuantityOnHand" in args[0])
         self.assertEqual(stock[1:], (Decimal("3"), Decimal("0.10"), 5))
         self.assertIsInstance(stock[1], Decimal)
         self.assertIsInstance(stock[2], Decimal)
         mapping = next(args for args in statements if "INSERT INTO dbo.SupplierProductCodes" in args[0])
         self.assertIn("SourceInvoiceId", mapping[0])
-        self.assertEqual(mapping[1:], (2, 5, "PEN-1", 10, 2, "PEN-1"))
+        self.assertEqual(mapping[1:], (2, 5, "PEN-1", 10))
         self.assertTrue(any("INSERT INTO dbo.InvoiceLines" in args[0] for args in statements))
         self.assertIn("SET Status = 'Processed'", statements[-1][0])
         self.assertTrue(all("SellingPrice" not in args[0] for args in statements))
@@ -80,16 +95,18 @@ class PostingTests(OfflineTestCase):
         self.assertEqual(self.connection.mock_calls[-2][0], "commit")
 
     def test_duplicate_is_recorded_before_any_product_or_mapping_write(self):
-        self.cursor.fetchone.side_effect = [(2,), (7, "Processed"), (11,)]
+        self.duplicate_rows = [(7, "Processed", "inv-42")]
+        self.cursor.fetchone.side_effect = [(11,)]
         result = self.post()
         self.assertEqual((result.status, result.duplicate_of_invoice_id, result.line_count), ("Duplicate", 7, 0))
         statements = self.statements()
         self.assertIn("'Duplicate'", statements[-1][0])
         self.assertEqual(statements[-1][-1], 7)
         for args in statements:
-            self.assertNotIn("dbo.Products", args[0])
-            self.assertNotIn("dbo.InvoiceLines", args[0])
-            self.assertNotIn("dbo.SupplierProductCodes", args[0])
+            if args[0].startswith(("INSERT", "UPDATE", "DELETE")):
+                self.assertNotIn("dbo.Products", args[0])
+                self.assertNotIn("dbo.InvoiceLines", args[0])
+                self.assertNotIn("dbo.SupplierProductCodes", args[0])
         self.connection.commit.assert_called_once()
         self.connection.rollback.assert_not_called()
         self.connection.close.assert_called_once()
@@ -117,7 +134,7 @@ class PostingTests(OfflineTestCase):
         draft = proposal()
         draft.items[0].matched_product_id = "5"
         draft.items[0].match_type = "exact_name"
-        self.cursor.fetchall.return_value = []
+        self.catalog_rows = []
         with self.assertRaisesRegex(posting.InvoicePostingError, "approve creating"):
             self.post(draft)
         self.assertFalse(any("INSERT INTO dbo.Products" in args[0] or "SET QuantityOnHand" in args[0]
@@ -140,8 +157,8 @@ class PostingTests(OfflineTestCase):
         self.connect.assert_not_called()
 
     def test_explicit_creation_posts_with_unique_sku_and_provenance(self):
-        self.cursor.fetchall.return_value = []
-        self.cursor.fetchone.side_effect = [(2,), None, (10,), (12,)]
+        self.catalog_rows = []
+        self.cursor.fetchone.side_effect = [(10,), (12,)]
         with patch("invoice_app.invoice_posting.generate_internal_sku", return_value="NEW-000001") as sku:
             result = self.post(create_new_line_numbers=(1,))
         sku.assert_called_once_with(self.connection)
@@ -153,7 +170,8 @@ class PostingTests(OfflineTestCase):
     def test_identifier_conflict_rolls_back_at_final_boundary(self):
         draft = proposal()
         draft.items[0].barcode = field("4006381333931")
-        self.cursor.fetchall.side_effect = [[(5, "A")], [(6, "B")]]
+        self.catalog_rows = [(5, "A", "PEN-1")]
+        self.barcode_rows = [(6, "B", "4006381333931")]
         with self.assertRaisesRegex(posting.InvoicePostingError, "conflicting supplier SKU/barcode"):
             self.post(draft, selected_products={1: 5})
         self.assertFalse(any("SET QuantityOnHand" in args[0] for args in self.statements()))
@@ -216,18 +234,18 @@ class MatchingTests(OfflineTestCase):
         )
 
     def test_identifier_match_precedes_exact_name(self):
-        self.cursor.fetchall.return_value = [(5, "EXISTING-5")]
+        self.cursor.fetchall.return_value = [(5, "EXISTING-5", "PEN-1")]
         self.assertEqual(self.resolve(create_new=False), (5, None))
         self.assertEqual(self.cursor.fetchall.call_count, 1)
 
     def test_conflicting_identifiers_and_reviewer_override_are_blocked(self):
         item = proposal().items[0]
         item.barcode = field("4006381333931")
-        self.cursor.fetchall.side_effect = [[(5, "A")], [(6, "B")]]
+        self.cursor.fetchall.side_effect = [[(5, "A", "PEN-1")], [(6, "B", "4006381333931")]]
         with self.assertRaisesRegex(posting.InvoicePostingError, "conflicting supplier SKU/barcode"):
             self.resolve(item)
         self.cursor.fetchall.side_effect = None
-        self.cursor.fetchall.return_value = [(5, "A")]
+        self.cursor.fetchall.return_value = [(5, "A", "PEN-1")]
         with self.assertRaisesRegex(posting.InvoicePostingError, "selection conflicts"):
             self.resolve(selected_product_id=6)
 
@@ -273,19 +291,19 @@ class MatchingTests(OfflineTestCase):
     def test_automatic_match_does_not_add_a_new_barcode_write(self):
         item = proposal().items[0]
         item.barcode = field("4006381333931")
-        self.cursor.fetchall.side_effect = [[(8, "A")], []]
+        self.cursor.fetchall.side_effect = [[(8, "A", "PEN-1")], []]
         self.assertEqual(self.resolve(item), (8, None))
         self.assertFalse(any("UPDATE" in call.args[0] for call in self.cursor.execute.call_args_list))
 
     def test_inactive_exact_identifier_cannot_fall_back_or_create(self):
-        self.cursor.fetchall.return_value = [(5, "A")]
+        self.cursor.fetchall.return_value = [(5, "A", "PEN-1")]
         self.cursor.fetchone.return_value = None
         with self.assertRaisesRegex(posting.InvoicePostingError, "no longer active"):
             self.resolve()
         self.assertEqual(self.cursor.fetchall.call_count, 1)
 
     def test_new_product_cannot_replace_existing_identifier_or_name(self):
-        for rows in ([[(5, "A")]], [[], [(8, "A", "Blue Pen")]]):
+        for rows in ([[(5, "A", "PEN-1")]], [[], [(8, "A", "Blue Pen")]]):
             with self.subTest(rows=rows):
                 self.cursor.fetchall.side_effect = rows
                 with self.assertRaisesRegex(posting.InvoicePostingError, "already has an exact"):
@@ -297,9 +315,12 @@ class MatchingTests(OfflineTestCase):
             posting._set_barcode_if_empty(self.cursor, 8, "new-barcode", 1)
 
     def test_generated_sku_skips_collision_and_bounds_retries(self):
-        self.cursor.fetchone.side_effect = [(1,), (1,), (2,), None]
+        self.cursor.fetchone.side_effect = [(1,), (2,)]
+        self.cursor.fetchall.side_effect = [[(5, "new-000001")], []]
         self.assertEqual(generate_internal_sku(self.connection), "NEW-000002")
-        self.cursor.fetchone.side_effect = [(3,), (1,)] * 10
+        self.cursor.fetchone.side_effect = [(3,)] * 10
+        self.cursor.fetchall.side_effect = None
+        self.cursor.fetchall.return_value = [(5, "new-000003")]
         with self.assertRaisesRegex(RuntimeError, "after ten attempts"):
             generate_internal_sku(self.connection)
         self.cursor.fetchone.side_effect = [(1000000,)]
@@ -308,21 +329,21 @@ class MatchingTests(OfflineTestCase):
 
     def test_duplicate_lookup_parameters_and_processed_only_filter(self):
         self.connection.__enter__.return_value = self.connection
-        self.cursor.fetchone.return_value = (7, 2, "INV-42", "Processed", None)
+        self.cursor.fetchall.return_value = [(7, 2, "INV-42", "Processed", None)]
         with patch("invoice_app.inventory_lookup.connect", return_value=self.connection):
-            result = inventory_lookup.check_duplicate(2, " INV-42 ", exclude_invoice_id=10)
-        sql, *parameters = self.cursor.execute.call_args.args
-        self.assertEqual(parameters, [2, "INV-42", 10])
+            result = inventory_lookup.check_duplicate(2, "inv-42", exclude_invoice_id=10)
+        sql, parameters = self.cursor.execute.call_args.args
+        self.assertEqual(parameters, [2, 10])
         self.assertIn("Status = 'Processed'", sql)
         self.assertIn("InvoiceId <> ?", sql)
         self.assertTrue(result["is_duplicate"])
         self.assertEqual(result["existing_invoice"]["invoice_id"], 7)
-        self.cursor.fetchone.return_value = None
+        self.cursor.fetchall.return_value = []
         with patch("invoice_app.inventory_lookup.connect", return_value=self.connection):
             result = inventory_lookup.check_duplicate(2, "x'; DROP TABLE dbo.Products;--")
-        sql, *parameters = self.cursor.execute.call_args.args
+        sql, parameters = self.cursor.execute.call_args.args
         self.assertNotIn("DROP TABLE", sql)
-        self.assertIn("DROP TABLE", parameters[1])
+        self.assertEqual(parameters, [2])  # Text is compared in Python, never SQL.
         self.assertFalse(result["is_duplicate"])
 
 
@@ -383,8 +404,10 @@ class LocalStorageContracts(OfflineTestCase):
                     patch.object(posting, "validate_source_file", return_value=[]):
                 root = Path(directory)
                 store = self.make_store(kind, root)
-                saved = self.saved_review(store, root, proposal(), new_lines=(1,))
-                result = store.post(proposal(), original_file_name="fixture.pdf", stored_file_path=saved.source_path,
+                first = proposal()
+                first.items[0].barcode = field("00Ab- C")
+                saved = self.saved_review(store, root, first, new_lines=(1,))
+                result = store.post(first, original_file_name="fixture.pdf", stored_file_path=saved.source_path,
                                     approval=InvoiceApproval(approved=True, create_new_line_numbers=(1,)),
                                     draft_id=saved.draft_id, draft_version=saved.version)
                 self.assertEqual((result.status, result.created_internal_skus), ("Processed", ("NEW-000001",)))
@@ -394,15 +417,23 @@ class LocalStorageContracts(OfflineTestCase):
                 self.assertIsNotNone(store.load_draft(saved.draft_id).agent_run_id)
                 self.assertEqual(Decimal(store.inventory()[0]["On hand"]), Decimal("3"))
                 self.assertEqual(Decimal(store.inventory()[0]["Purchase cost (JOD)"]), Decimal("0.10"))
+                self.assertEqual(store.inventory()[0]["Barcode"], "00Ab- C")
                 self.assertEqual(len(load_invoice_details(result.invoice_id, settings=store)[0]), 1)
                 self.assertEqual(store.catalog(proposal()).match_results[1].status, "matched")
 
-                duplicate = self.saved_review(store, root, proposal())
-                outcome = store.post(proposal(), original_file_name="duplicate.pdf", stored_file_path=duplicate.source_path,
+                folded = first.model_copy(deep=True)
+                folded.invoice_number = field("inv-42")
+                folded.items[0].supplier_sku = field("pen-1")
+                folded.items[0].barcode = field("00aB- c")
+                self.assertEqual(store.catalog(folded).match_results[1].product.product_id, 1)
+                duplicate = self.saved_review(store, root, folded)
+                outcome = store.post(folded, original_file_name="duplicate.pdf", stored_file_path=duplicate.source_path,
                                      approval=InvoiceApproval(approved=True), draft_id=duplicate.draft_id,
                                      draft_version=duplicate.version)
                 self.assertEqual((outcome.status, outcome.duplicate_of_invoice_id), ("Duplicate", result.invoice_id))
                 self.assertEqual(Decimal(store.inventory()[0]["On hand"]), Decimal("3"))
+                self.assertEqual(store.history()[0]["Invoice number"], "inv-42")
+                self.assertEqual(store.inventory()[0]["Barcode"], "00Ab- C")
 
                 with closing(store.connect()) as connection:
                     connection.cursor().execute("UPDATE dbo.Products SET SellingPrice = ? WHERE ProductId = 1", "9.5000")
@@ -535,3 +566,28 @@ class LocalStorageContracts(OfflineTestCase):
             self.assertEqual(run.proposal.items[0].supplier_sku.value, "00123")
             self.assertEqual(run.proposal.items[0].product_name.value, invoice.items[0].product_name.value)
             self.assertEqual(choices, (1,))
+
+    def test_one_identifier_policy_keeps_originals_and_rejects_collisions(self):
+        from invoice_app.invoice_models import normalize_identifier
+        from invoice_app.storage.base import StorageError
+        from invoice_app.storage.sql_store import identifier_matches, require_unique_identifiers, validate_identifier_collisions
+        self.assertEqual(normalize_identifier("00Ab-  C"), "00ab-  c")
+        for different in ("0Ab-  C", "00Ab  C", "00Ab- C", "00Ab-  C "):
+            self.assertNotEqual(normalize_identifier("00Ab-  C"), normalize_identifier(different))
+        rows = [(1, "00Ab-  C")]
+        self.assertEqual(identifier_matches(rows, 1, "00aB-  c", "SKU"), rows)
+        self.assertEqual(rows[0][1], "00Ab-  C")
+        with self.assertRaisesRegex(StorageError, "collision.*1.*2"):
+            identifier_matches(rows + [(2, "00AB-  c")], 1, "00ab-  c", "SKU")
+        require_unique_identifiers([(1, 10, "A"), (2, 11, "a")], 2, "Supplier SKU", scope=1)
+        with self.assertRaisesRegex(StorageError, "collision"):
+            require_unique_identifiers([(1, 10, "A"), (2, 10, "a")], 2, "Supplier SKU", scope=1)
+
+        # Recording SQL facts exercise the same Python rule without a SQL engine.
+        cursor = MagicMock()
+        cursor.__iter__.side_effect = lambda: iter(cursor.fetchall())
+        cursor.fetchall.side_effect = [[(2, "Example Supplies")], [(10, 2, "INV-42"), (11, 2, "inv-42")]]
+        with self.assertRaisesRegex(StorageError, "Processed invoice number normalization collision"):
+            validate_identifier_collisions(cursor, lock=True)
+        self.assertTrue(all("UPDLOCK, HOLDLOCK" in call.args[0] for call in cursor.execute.call_args_list))
+        self.assertFalse(any(call.args[0].startswith(("UPDATE", "INSERT", "DELETE")) for call in cursor.execute.call_args_list))

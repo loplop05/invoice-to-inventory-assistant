@@ -15,6 +15,7 @@ from invoice_app.invoice_agent import AgentRun
 from invoice_app.invoice_models import InvoiceApproval, InvoiceProposal, validate_invoice_approval
 from invoice_app.resource_limits import MAX_INVOICE_TEXT, MAX_PAGES, MAX_SNAPSHOT_BYTES
 from invoice_app.storage.sql_store import LocalCursor, cursor_identity, lock_hint, select_limited
+from invoice_app.storage.base import StorageError
 
 
 DATA_DIR = Path(__file__).resolve().parent.parent / "data"
@@ -108,6 +109,8 @@ def draft_connection(settings=None):
                 pass  # Keep the safe public error even if the connection was lost.
         if isinstance(error, DraftError):
             raise
+        if isinstance(error, StorageError):
+            raise DraftError(str(error)) from None
         raise DraftError("Draft storage is unavailable. Check source selection, initialization, file locks or SQL migration 004; retry without extracting again.") from None
     finally:
         if connection is not None:
