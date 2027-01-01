@@ -1,13 +1,11 @@
 """Controlled Phase 4 contracts. No database, OCR, network, or model work."""
 
-import ast
 from dataclasses import replace
 from hashlib import sha256
 import json
 import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from types import SimpleNamespace
 from unittest.mock import MagicMock, Mock, patch
 
 from invoice_app import access, database, document_reader, invoice_workflow, invoice_posting
@@ -17,7 +15,8 @@ from invoice_app.invoice_models import InvoiceApproval
 from invoice_app.resource_limits import MAX_INVOICE_TEXT, MAX_RAG_RESPONSE_BYTES, MAX_REQUEST_CHARS
 from tests.helpers import OfflineTestCase, proposal, reading
 from tests.test_agent import response, tool_call
-from tests.test_extraction_flow import workbench_functions
+from tests.test_extraction_flow import review_state
+from invoice_app import invoice_review as review
 
 
 DRAFT_ID = "00000000-0000-0000-0000-000000000004"
@@ -107,20 +106,17 @@ class DurableDraftTests(OfflineTestCase):
         self.assertEqual(snapshot["run"]["tools"][0]["name"], "read_invoice_text")
 
     def test_actual_ui_resume_restores_sql_proposal_without_reading_or_extracting(self):
-        tree = ast.parse(Path("app.py").read_text(encoding="utf-8"))
-        module = ast.Module(body=[node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == "_resume_review"], type_ignores=[])
-        st = SimpleNamespace(session_state={})
-        catalog = Mock()
-        namespace = dict(load_draft=Mock(return_value=saved_draft()), restore_snapshot=drafts.restore_snapshot,
-                         Path=Path, st=st, TERMINAL=drafts.TERMINAL, _catalog_checks=catalog, _add_event=Mock())
-        exec(compile(module, "app.py", "exec"), namespace)
-        namespace["_resume_review"](DRAFT_ID)
-        resumed = st.session_state["invoice_draft"]
-        self.assertEqual(resumed["agent_run"].proposal, proposal())
-        self.assertEqual(resumed["selected_products"], {1: 8})
-        self.assertEqual(resumed["draft_version"], 3)
+        with patch.object(review, "load_draft", return_value=saved_draft()), \
+                patch.object(review, "catalog_checks") as catalog, \
+                patch.object(review, "read_invoice") as read, patch.object(review, "build_invoice_agent") as agent:
+            resumed = review.resume_review(DRAFT_ID)
+        self.assertEqual(resumed.agent_run.proposal, proposal())
+        self.assertEqual(resumed.selected_products, {1: 8})
+        self.assertEqual(resumed.draft_version, 3)
         catalog.assert_called_once()
-        self.assertNotIn("extraction_agent", resumed)
+        read.assert_not_called()
+        agent.assert_not_called()
+        self.assertIsNone(resumed.extraction_agent)
 
     def test_stale_terminal_changed_hash_and_unsaved_choices_are_rejected_under_lock(self):
         cases = [
@@ -204,12 +200,12 @@ class DurableDraftTests(OfflineTestCase):
         client = Mock()
         client.responses.parse.side_effect = [response(calls=[tool_call("read_invoice_text", '{"page_number":1}')]), response(draft=proposal())]
         agent = OpenAIInvoiceAgent(client=client, settings=AgentSettings(model="offline-fake"), tools=(tool,))
-        functions = workbench_functions(build_invoice_agent=Mock(return_value=agent), replace=replace,
-            load_draft=Mock(return_value=saved_draft()), TERMINAL=drafts.TERMINAL, DraftError=drafts.DraftError,
-            reserve_ocr_retry=reserve)
-        draft = dict(stored_path="fictional.pdf", reading=reading(), events=[], draft_id=DRAFT_ID, draft_version=3)
-        functions["_extract_draft"](draft)
-        self.assertEqual(draft["draft_version"], 4)
+        draft = review_state(reading=reading(), draft_id=DRAFT_ID, draft_version=3)
+        with patch.object(review, "build_invoice_agent", return_value=agent), \
+                patch.object(review, "load_draft", return_value=saved_draft()), \
+                patch.object(review, "reserve_ocr_retry", reserve):
+            review.extract_draft(draft)
+        self.assertEqual(draft.draft_version, 4)
         self.assertEqual([call[0] for call in events.mock_calls], ["reserve", "ocr"])
         reserve.assert_called_once_with(DRAFT_ID, 3, 1)
 

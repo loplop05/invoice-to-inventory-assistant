@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from invoice_app.database import DatabaseSettings, connect
+from invoice_app.invoice_models import CatalogProduct
 
 
 class InventoryViewError(RuntimeError):
@@ -53,7 +54,7 @@ def search_catalog_products(
     settings: DatabaseSettings | None = None,
     *,
     limit: int = 30,
-) -> list[dict[str, object]]:
+) -> list[CatalogProduct]:
     """Search a bounded set of active catalog products for invoice mapping."""
 
     search = search_text.strip()
@@ -83,17 +84,9 @@ def search_catalog_products(
     except Exception as error:
         raise InventoryViewError("Catalog search could not be completed in SQL Server.") from error
 
-    return [
-        {
-            "Product ID": int(row[0]),
-            "Internal SKU": row[1],
-            "Product": row[2],
-            "Barcode": row[3] or "—",
-            "On hand": _decimal_text(row[4]),
-            "Purchase cost (JOD)": _decimal_text(row[5]),
-        }
-        for row in rows
-    ]
+    return [CatalogProduct(int(row[0]), row[1], row[2], row[3],
+                           None if row[4] is None else str(row[4]),
+                           None if row[5] is None else str(row[5])) for row in rows]
 
 
 def load_invoice_history(

@@ -8,7 +8,8 @@ from tempfile import TemporaryDirectory
 from unittest.mock import Mock, patch
 
 from evaluation import evaluate_samples as evaluation
-from invoice_app.agent_tools import build_invoice_agent
+from invoice_app.invoice_agent import build_invoice_agent
+from invoice_app.invoice_models import CatalogCheck, ProductMatch
 from invoice_app.document_reader import PageReading
 from tests.helpers import OfflineTestCase, field, proposal, reading
 from tests.test_agent import response, tool_call
@@ -25,10 +26,7 @@ def answer():
 
 
 def catalog(*, status="matched", duplicate=False):
-    return {
-        "supplier_id": 2, "duplicate_result": {"is_duplicate": duplicate}, "lookup_errors": [],
-        "match_results": {1: {"status": status}}, "lookup_calls": [],
-    }
+    return CatalogCheck(2, {"is_duplicate": duplicate}, {1: ProductMatch(status)}, [], [])
 
 
 class EvaluationTests(OfflineTestCase):
@@ -91,7 +89,7 @@ class EvaluationTests(OfflineTestCase):
         self.assertEqual(record["usage"]["model_calls"], 2)
         self.assertEqual(record["usage"]["tool_executions"], 1)
         self.assertEqual(record["usage"]["tool_cache_hits"], 1)
-        self.assertEqual(record["tool_calls"][1]["error"], "fake OCR unavailable")
+        self.assertEqual(record["tool_calls"][1]["error"], "Approved tool failed.")
         self.assertTrue(record["tool_calls"][1]["cached"])
         self.assertIsNone(record["source_eligible"])
         self.source.assert_not_called()

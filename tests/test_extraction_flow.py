@@ -1,15 +1,14 @@
 """Focused fake-client checks for shared composition and deterministic review."""
 
-import ast
 from pathlib import Path
-from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from invoice_app.agent_tools import build_invoice_agent, check_invoice_catalog
+from invoice_app.invoice_agent import build_invoice_agent
+from invoice_app.inventory_lookup import check_invoice_catalog
 from invoice_app.document_reader import DocumentReadError, InvoiceReading, PageReading
 from invoice_app.document_tools import create_ocr_retry_tool
-from invoice_app.invoice_agent import AgentRun, AgentSettings, InvoiceAgentError
-from invoice_app.invoice_models import InvoiceProposal
+from invoice_app.invoice_agent import AgentSettings, InvoiceAgentError
+from invoice_app import invoice_review as review
 from invoice_app.rag_client import RagAnswer, RagClientError, RagSettings, create_rag_context_tool
 from tests.helpers import OfflineTestCase, field, proposal, reading
 from tests.test_agent import response, tool_call
@@ -21,22 +20,11 @@ RAG_ON = RagSettings(enabled=True, base_url="http://offline.invalid", timeout_se
 PRODUCT = {"product_id": 5, "product_name": "Blue Pen", "internal_sku": "EXISTING-5", "barcode": None}
 
 
-def workbench_functions(**overrides):
-    """Run actual workbench handlers with fakes, without launching Streamlit UI."""
-    path = Path(__file__).resolve().parent.parent / "app.py"
-    tree = ast.parse(path.read_text(encoding="utf-8"))
-    names = {"_utc_now", "_add_event", "_record_agent_tool_events", "_extract_draft", "_catalog_checks"}
-    functions = ast.Module(body=[node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name in names], type_ignores=[])
-    from datetime import datetime, timezone
-    namespace = dict(
-        datetime=datetime, timezone=timezone, AgentRun=AgentRun, InvoiceAgentError=InvoiceAgentError,
-        InvoiceProposal=InvoiceProposal, build_invoice_agent=build_invoice_agent,
-        check_invoice_catalog=check_invoice_catalog, st=SimpleNamespace(session_state={}),
-        require_permission=Mock(),
-    )
-    namespace.update(overrides)
-    exec(compile(functions, str(path), "exec"), namespace)
-    return namespace
+def review_state(**changes):
+    values = dict(draft_id="", draft_version=1, signature="fictional-hash", file_key="offline",
+                  original_name="fictional.pdf", stored_name="fictional.pdf", stored_path="fictional.pdf")
+    values.update(changes)
+    return review.ReviewState(**values)
 
 
 class CompositionTests(OfflineTestCase):
@@ -47,7 +35,7 @@ class CompositionTests(OfflineTestCase):
     def test_digital_extraction_needs_one_call_and_exposes_no_sql_tools(self):
         client = Mock()
         client.responses.parse.return_value = response(draft=proposal())
-        with patch("invoice_app.agent_tools.create_rag_context_tool") as rag:
+        with patch("invoice_app.rag_client.create_rag_context_tool") as rag:
             agent = self.make_agent(client)
         self.assertEqual(agent.tools, {})
         rag.assert_not_called()
@@ -97,7 +85,7 @@ class CompositionTests(OfflineTestCase):
         self.assertEqual(run.validation_issues, ())
 
     def test_invalid_advisory_configuration_has_a_terminal_extraction_error(self):
-        with patch("invoice_app.agent_tools.RagSettings.from_environment", side_effect=RagClientError("bad timeout")):
+        with patch("invoice_app.rag_client.RagSettings.from_environment", side_effect=RagClientError("bad timeout")):
             with self.assertRaisesRegex(InvoiceAgentError, "configuration is invalid"):
                 build_invoice_agent("fictional.pdf", reading(), client=Mock(), settings=SETTINGS)
 
@@ -110,11 +98,11 @@ class CompositionTests(OfflineTestCase):
         builder = Mock(side_effect=lambda path, source: build_invoice_agent(
             path, source, client=client, settings=SETTINGS, rag_settings=RAG_OFF,
         ))
-        functions = workbench_functions(build_invoice_agent=builder)
-        draft = {"stored_path": "fictional.pdf", "reading": reading(scanned=True), "events": []}
+        self.enterContext(patch.object(review, "build_invoice_agent", builder))
+        draft = review_state(reading=reading(scanned=True))
         with patch("invoice_app.document_tools.read_invoice_page", return_value=PageReading(1, "Tesseract OCR", "alternate text")) as retry:
-            functions["_extract_draft"](draft)
-            second = functions["_extract_draft"](draft)
+            review.extract_draft(draft)
+            second = review.extract_draft(draft)
         builder.assert_called_once()
         retry.assert_called_once()
         self.assertTrue(second.tool_calls[0].cached)
@@ -126,16 +114,16 @@ class CompositionTests(OfflineTestCase):
             response(calls=[tool_call("read_invoice_text", '{"page_number":1}')]),
         ]
         agent = self.make_agent(client, scanned=True)
-        functions = workbench_functions(build_invoice_agent=Mock(return_value=agent))
-        draft = {"stored_path": "fictional.pdf", "reading": reading(scanned=True), "events": []}
+        self.enterContext(patch.object(review, "build_invoice_agent", return_value=agent))
+        draft = review_state(reading=reading(scanned=True))
         with patch("invoice_app.document_tools.read_invoice_page", side_effect=DocumentReadError("fake OCR error")) as retry:
             with self.assertRaisesRegex(InvoiceAgentError, "no progress"):
-                functions["_extract_draft"](draft)
+                review.extract_draft(draft)
         retry.assert_called_once()
-        self.assertEqual(len(draft["events"]), 3)
-        self.assertEqual(draft["events"][0]["details"]["error"], "Approved tool failed.")
-        self.assertTrue(draft["events"][1]["details"]["cached"])
-        self.assertEqual(draft["events"][2]["details"]["model_calls"], 2)
+        self.assertEqual(len(draft.events), 3)
+        self.assertEqual(draft.events[0]["details"]["error"], "Approved tool failed.")
+        self.assertTrue(draft.events[1]["details"]["cached"])
+        self.assertEqual(draft.events[2]["details"]["model_calls"], 2)
 
 
 class NarrowToolTests(OfflineTestCase):
@@ -187,7 +175,7 @@ class CatalogChecksTests(OfflineTestCase):
             "find_supplier_product_code": [PRODUCT], "find_product_by_barcode": [],
             "find_product_by_exact_name": [],
         }
-        return {name: self.enterContext(patch(f"invoice_app.agent_tools.{name}", autospec=True, return_value=result))
+        return {name: self.enterContext(patch(f"invoice_app.inventory_lookup.{name}", autospec=True, return_value=result))
                 for name, result in results.items()}
 
     def test_repeated_lines_reuse_reads_but_explicit_refresh_reads_again(self):
@@ -195,14 +183,14 @@ class CatalogChecksTests(OfflineTestCase):
         draft = proposal()
         draft.items.append(draft.items[0].model_copy(deep=True, update={"line_number": 2}))
         first = check_invoice_catalog(draft)
-        self.assertEqual([row["status"] for row in first["match_results"].values()], ["matched", "matched"])
+        self.assertEqual([row.status for row in first.match_results.values()], ["matched", "matched"])
         lookups["find_supplier"].assert_called_once()
         lookups["check_duplicate"].assert_called_once_with(2, "INV-42", settings=None)
         lookups["find_supplier_product_code"].assert_called_once_with(2, "PEN-1", settings=None)
         lookups["find_product_by_exact_name"].assert_not_called()
-        self.assertEqual(sum(not call["cached"] for call in first["lookup_calls"]), 3)
-        self.assertEqual(sum(call["cached"] for call in first["lookup_calls"]), 1)
-        original, cached = first["lookup_calls"][-2:]
+        self.assertEqual(sum(not call["cached"] for call in first.lookup_calls), 3)
+        self.assertEqual(sum(call["cached"] for call in first.lookup_calls), 1)
+        original, cached = first.lookup_calls[-2:]
         self.assertEqual(original["started_at"], cached["started_at"])
         check_invoice_catalog(draft)
         self.assertEqual(lookups["find_supplier_product_code"].call_count, 2)
@@ -215,7 +203,7 @@ class CatalogChecksTests(OfflineTestCase):
         lookups["find_product_by_exact_name"].return_value = [PRODUCT]
         result = check_invoice_catalog(draft)
         lookups["find_product_by_exact_name"].assert_called_once_with("Blue Pen", settings=None)
-        self.assertTrue(result["lookup_calls"][-1]["cached"])
+        self.assertTrue(result.lookup_calls[-1]["cached"])
 
     def test_identifier_conflict_is_preserved_and_does_not_fall_back_to_name(self):
         lookups = self.fake_lookups()
@@ -223,26 +211,25 @@ class CatalogChecksTests(OfflineTestCase):
         draft.items[0].barcode = field("4006381333931")
         lookups["find_product_by_barcode"].return_value = [{**PRODUCT, "product_id": 6}]
         result = check_invoice_catalog(draft)
-        self.assertEqual(result["match_results"][1]["status"], "conflict")
+        self.assertEqual(result.match_results[1].status, "conflict")
         lookups["find_product_by_exact_name"].assert_not_called()
 
     def test_duplicate_and_catalog_errors_remain_visible(self):
         lookups = self.fake_lookups()
         lookups["check_duplicate"].return_value = {"is_duplicate": True, "existing_invoice": {"invoice_id": 9}}
         result = check_invoice_catalog(proposal())
-        self.assertTrue(result["duplicate_result"]["is_duplicate"])
+        self.assertTrue(result.duplicate_result["is_duplicate"])
         lookups["check_duplicate"].side_effect = RuntimeError("fake SQL unavailable")
         result = check_invoice_catalog(proposal())
-        self.assertIn("Duplicate check failed: fake SQL unavailable", result["lookup_errors"])
+        self.assertIn("Duplicate check failed: fake SQL unavailable", result.lookup_errors)
 
     def test_workbench_uses_shared_catalog_results_and_truthful_cached_events(self):
         self.fake_lookups()
-        draft = {"events": []}
+        draft = review_state()
         invoice = proposal()
         invoice.items.append(invoice.items[0].model_copy(deep=True, update={"line_number": 2}))
-        functions = workbench_functions()
-        functions["_catalog_checks"](draft, invoice)
-        self.assertEqual(draft["supplier_id"], 2)
-        self.assertEqual(draft["match_results"][2]["status"], "matched")
-        self.assertTrue(draft["events"][-1]["details"]["cached"])
-        self.assertEqual(draft["events"][-1]["source"], "Cached SQL outcome")
+        review.catalog_checks(draft, invoice)
+        self.assertEqual(draft.duplicate_result, {"is_duplicate": False, "existing_invoice": None})
+        self.assertEqual(draft.match_results[2].status, "matched")
+        self.assertTrue(draft.events[-1]["details"]["cached"])
+        self.assertEqual(draft.events[-1]["source"], "Cached SQL outcome")

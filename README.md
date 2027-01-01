@@ -6,11 +6,13 @@ A beginner-friendly MVP project using Python, Streamlit, and SQL Server.
 
 The Streamlit app accepts English PDFs and invoice photos, saves each upload under `data/inbox`, reads selectable PDF text, and uses Tesseract OCR for scanned pages. The OpenAI Responses API extracts invoice fields with source evidence. The Invoice Agent Workbench shows invoice details and source text beside the line review, performs read-only SQL catalog and duplicate lookups, and lets the reviewer resolve uncertain matches.
 
-Inventory changes require the explicit **Approve and post invoice** action. Reviewers can select an existing catalog item or explicitly request a new product for an unmatched line. Python revalidates the complete invoice and posts it atomically; duplicates are skipped and recorded, and invalid or unreadable invoices can be quarantined without stock changes. The result uses the backend status and SQL invoice-line details. Review drafts and live reviewer activity are held in the current Streamlit session; they are not yet durable across browser restarts. The `sample_invoices` folder contains ten fictional JOD invoices.
+Inventory changes require the explicit **Approve and post invoice** action. Reviewers can select an existing catalog item or explicitly request a new product for an unmatched line. Python revalidates the complete invoice and posts it atomically; duplicates are skipped and recorded, and invalid or unreadable invoices can be quarantined without stock changes. SQL-backed review drafts restore evidence and product choices without another extraction; transient activity and active clients remain session-only. Migration 004 is implemented but unapplied and not yet verified against SQL Server. The `sample_invoices` folder contains ten fictional JOD invoices.
 
 ## Project structure
 
 - `app.py` - Streamlit entry point and workbench.
+- `invoice_app/invoice_review.py` - typed active review state, reading/extraction retries, mapping choices, readiness and reviewer actions, without Streamlit rendering.
+- `invoice_app/inventory_lookup.py` - read-only SQL lookups and the shared pure matching policy; posting independently reloads catalog facts under transaction locks.
 - `invoice_app/` - OCR, extraction, validation, database, inventory, and posting modules.
 - `docs/` - project handoff, checklist, AI scope, and startup guide.
 - `evaluation/` - known answers, evaluation script, and saved reports.
@@ -37,7 +39,7 @@ Uploaded files are local working data and are ignored by Git.
 
 See [the development guide](docs/DEVELOPMENT.md) for the dependency snapshot,
 ODBC/Tesseract prerequisites, and the offline `unittest` command. See
-[Phase 1 progress](docs/REFACTOR_PROGRESS.md) for exact verification and limitations.
+[refactor progress](docs/REFACTOR_PROGRESS.md) for exact verification and limitations.
 
 ## SQL Server
 
@@ -46,5 +48,5 @@ Configure the connection in a local `.env` file using `.env.example`; do not com
 ## Remaining work
 
 - Run a live Streamlit review and posting check when Ammar requests implementation verification.
-- Add durable pending-review drafts and a persisted activity feed if the workbench must survive browser restarts or support multiple reviewers resuming the same invoice.
+- Verify migration 004, SQL concurrency/recovery and live restart/resume in an authorized isolated environment. See [operations](docs/PHASE4_OPERATIONS.md); external sharing remains disabled pending trusted identity, ingress and permissions. Retention/backup policy remains unresolved.
 - Add a catalog-master correction flow for supplier SKU/barcode conflicts; the current workbench blocks those conflicts and explains that the catalog identifiers need correction.

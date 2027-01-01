@@ -8,10 +8,10 @@ from decimal import Decimal
 from typing import Any
 
 from invoice_app.database import DatabaseSettings, connect
-from invoice_app.inventory_lookup import normalize_product_name
+from invoice_app.inventory_lookup import normalize_product_name, match_products, apply_product_choice
 from invoice_app.inventory_service import generate_internal_sku
 from invoice_app.invoice_models import (
-    InvoiceApproval, InvoiceLineProposal, InvoiceProposal,
+    CatalogProduct, InvoiceApproval, InvoiceLineProposal, InvoiceProposal,
     validate_invoice_approval, validate_invoice_proposal,
 )
 from invoice_app.source_validation import validate_source_file
@@ -284,60 +284,28 @@ def _resolve_product(
     selected_product_id: int | None = None,
     create_new: bool = False,
 ) -> tuple[int, str | None]:
-    if selected_product_id is not None and create_new is True:
-        raise InvoicePostingError(f"Line {item.line_number} has conflicting reviewer decisions.")
     supplier_sku = _optional_text(item.supplier_sku.value)
     barcode = _optional_text(item.barcode.value)
     product_name = _required_text(item.product_name.value)
 
-    supplier_matches = (
-        _find_by_supplier_sku(cursor, supplier_id, supplier_sku)
-        if supplier_sku is not None
-        else []
-    )
-    barcode_matches = (
-        _find_by_barcode(cursor, barcode) if barcode is not None else []
-    )
-    identifier_ids = {
-        row[0] for row in supplier_matches + barcode_matches
-    }
-    if len(identifier_ids) > 1:
-        raise InvoicePostingError(
-            f"Line {item.line_number} has conflicting supplier SKU/barcode matches."
-        )
-
-    if selected_product_id is not None:
-        if identifier_ids and selected_product_id not in identifier_ids:
-            raise InvoicePostingError(
-                f"Line {item.line_number} selection conflicts with its exact supplier SKU or barcode match."
-            )
-        if barcode is not None:
+    # These independent locked reads must never use the workbench's cached facts.
+    supplier_matches = tuple(CatalogProduct(int(row[0]), row[1]) for row in
+                             _find_by_supplier_sku(cursor, supplier_id, supplier_sku)) if supplier_sku else ()
+    barcode_matches = tuple(CatalogProduct(int(row[0]), row[1]) for row in
+                            _find_by_barcode(cursor, barcode)) if barcode else ()
+    match = match_products(supplier_matches, barcode_matches)
+    if match.status == "unmatched" and selected_product_id is None:
+        names = tuple(CatalogProduct(int(row[0]), row[1], row[2])
+                      for row in _find_by_exact_name(cursor, product_name))
+        match = match_products((), (), names)
+    decision = apply_product_choice(match, selected_product_id, create_new)
+    if decision.status == "matched":
+        if selected_product_id is not None and barcode is not None:
             _set_barcode_if_empty(cursor, selected_product_id, barcode, item.line_number)
-        return _use_existing_product(cursor, selected_product_id, barcode, item.line_number)
-
-    if identifier_ids:
-        if create_new:
-            raise InvoicePostingError(
-                f"Line {item.line_number} already has an exact supplier SKU or barcode match."
-            )
-        return _use_existing_product(cursor, int(next(iter(identifier_ids))), barcode, item.line_number)
-
-    name_matches = _find_by_exact_name(cursor, product_name)
-    if len(name_matches) > 1:
-        raise InvoicePostingError(
-            f"Line {item.line_number} has more than one exact product-name match."
-        )
-    if name_matches:
-        if create_new:
-            raise InvoicePostingError(
-                f"Line {item.line_number} already has an exact product-name match."
-            )
-        return _use_existing_product(cursor, int(name_matches[0][0]), barcode, item.line_number)
-
-    if create_new is not True:
-        raise InvoicePostingError(
-            f"Line {item.line_number} has no catalog match. Select a product or approve creating a new product."
-        )
+        return _use_existing_product(cursor, decision.product.product_id, barcode, item.line_number)
+    if decision.status != "new":
+        reason = decision.issue or "has no catalog match. Select a product or approve creating a new product."
+        raise InvoicePostingError(f"Line {item.line_number} {reason}")
 
     internal_sku = generate_internal_sku(connection)
     cursor.execute(

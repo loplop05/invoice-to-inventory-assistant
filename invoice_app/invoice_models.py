@@ -81,6 +81,38 @@ class InvoiceApproval:
     create_new_line_numbers: tuple[int, ...] = ()
 
 
+@dataclass(frozen=True)
+class CatalogProduct:
+    """Catalog identity shared by matching and reviewer search, without UI labels."""
+
+    product_id: int
+    internal_sku: str = ""
+    product_name: str = ""
+    barcode: str | None = None
+    quantity_on_hand: str | None = None
+    purchase_cost: str | None = None
+
+
+@dataclass(frozen=True)
+class ProductMatch:
+    status: Literal["matched", "unmatched", "ambiguous", "conflict", "lookup_error", "new"] = "unmatched"
+    match_type: str | None = None
+    product: CatalogProduct | None = None
+    candidates: tuple[CatalogProduct, ...] = ()
+    matching_fields: tuple[str, ...] = ()
+    lookup_errors: tuple[str, ...] = ()
+    issue: str | None = None
+
+
+@dataclass(frozen=True)
+class CatalogCheck:
+    supplier_id: int | None
+    duplicate_result: dict | None
+    match_results: dict[int, ProductMatch]
+    lookup_errors: list[str]
+    lookup_calls: list[dict]
+
+
 def validate_invoice_approval(
     proposal: InvoiceProposal, approval: InvoiceApproval | None,
 ) -> list[str]:

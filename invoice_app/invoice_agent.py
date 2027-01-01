@@ -6,12 +6,16 @@ import json
 import os
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
-from typing import Any, Callable, Mapping
+from typing import Any, Callable, Mapping, TYPE_CHECKING
+from pathlib import Path
 
 from dotenv import load_dotenv
 from openai import OpenAI
 
-from invoice_app.document_reader import read_invoice
+from invoice_app.document_reader import InvoiceReading, read_invoice
+
+if TYPE_CHECKING:
+    from invoice_app.rag_client import RagSettings
 from invoice_app.invoice_models import InvoiceProposal, normalize_invoice_codes, validate_invoice_proposal
 
 
@@ -326,7 +330,7 @@ class OpenAIInvoiceAgent:
                                 started_at=tool_started_at,
                                 completed_at=_utc_timestamp(),
                             )
-                        except Exception as error:
+                        except Exception:
                             result_text = json.dumps({
                                 "error": "Approved tool failed. Do not invent a replacement result."
                             })
@@ -436,3 +440,24 @@ def _tool_result_text(result: Any, max_chars: int) -> str:
     if len(text) > max_chars:
         raise InvoiceAgentError("Tool output exceeds the resource limit.")
     return text
+
+
+def build_invoice_agent(
+    path: str | Path, reading: InvoiceReading, *, client: Any | None = None,
+    settings: AgentSettings | None = None, rag_settings: RagSettings | None = None,
+) -> OpenAIInvoiceAgent:
+    """Build one invoice's extraction agent, without any SQL or write tools."""
+
+    from invoice_app.document_tools import create_ocr_retry_tool
+    from invoice_app.rag_client import RagClient, RagClientError, RagSettings, create_rag_context_tool
+
+    tools = []
+    if "Tesseract OCR" in reading.methods_used:
+        tools.append(create_ocr_retry_tool(path, reading))
+    try:
+        advisory = rag_settings if rag_settings is not None else RagSettings.from_environment()
+    except RagClientError as error:
+        raise InvoiceAgentError(f"Supplier-context configuration is invalid: {error}") from error
+    if advisory.enabled:
+        tools.append(create_rag_context_tool(RagClient(advisory)))
+    return OpenAIInvoiceAgent(client=client, settings=settings, tools=tuple(tools))

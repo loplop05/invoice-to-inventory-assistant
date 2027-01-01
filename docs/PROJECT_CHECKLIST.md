@@ -69,6 +69,16 @@ Use this as the single progress list. Finish one unchecked item at a time and up
 - [ ] Separately authorize and run isolated SQL migration, locking/concurrency, duplicate/rollback, unknown-commit/file/history recovery, and least-privilege verification. Migration 004 is unapplied.
 - [ ] Verify trusted SQL certificate/name and live Streamlit restart/resume. Shared identity/authorization/ingress and retention/backup policy remain production gates; external sharing stays disabled.
 
+### Refactor Phase 5 review simplification and confirmed dead-code removal (2027-01-01)
+
+- [x] Confirm Phases 1–4 complete from progress/current boundaries; start from clean `6c5d5fc`, use the original audit context, and keep inspection scoped.
+- [x] Keep `app.py` as UI/composition; move typed active review state, upload/read/extraction orchestration, retry decisions, choices, readiness and terminal actions to one Streamlit-free review module. Keep durable SQL snapshots and lifecycle authority unchanged.
+- [x] Use one pure matching/choice policy for SKU, barcode, exact normalized names, conflicts, ambiguity and explicit reviewer intent; preserve independent locked catalog/duplicate/active/barcode checks in posting.
+- [x] Replace mixed catalog/display-label dictionaries with small dataclasses beside existing models. Migrate extraction/evaluation consumers, merge/delete `agent_tools.py`, consolidate read/extract retries, and remove the redundant catalog-retry wrapper, unused state/imports and unreachable UI branch after reference checks. Legacy terminal action code was already removed in Phase 3.
+- [x] Retain documented public/operator interfaces and all six live direct dependencies; record uncertain candidates and actual deletion reasons without touching schemas, migrations, source fixtures, historical reports, secrets or user data.
+- [x] Complete authorized focused offline verification: **90 distinct checks passed**. Initial run: 89 passed, one UI-fake columns error; corrected fixture passed alone. Final two affected checks passed after removing unused view state/retry wrapper. No full suite, live SQL/API/OCR/UI or deployment.
+- [x] Record before/after module/line counts, update architecture/development instructions and handoff, and stop at Phase 5. Phase 6 is ready when requested and has not started; inherited SQL/deployment/retention gates remain.
+
 ### 1. Prepare the development environment
 
 <!-- Refactor milestones above take precedence over historical implementation notes below. -->
@@ -103,7 +113,7 @@ Use this as the single progress list. Finish one unchecked item at a time and up
 - [x] Add atomic invoice posting in one SQL transaction; rollback everything if a required line fails. Implemented in `invoice_app/invoice_posting.py` and called by the Streamlit workflow; direct model-callable action tooling remains pending.
 - [x] Update quantity and purchase cost only; never update selling price. The posting `UPDATE` changes only `QuantityOnHand` and `PurchaseCost`.
 - [x] Save learned supplier SKU mappings only after a successful validated post, with source invoice provenance. The posting transaction writes `SourceInvoiceId`, and rollback removes the mapping if any later line fails.
-- [x] Expose supplier/product/duplicate lookups as narrow read-only agent tools. `invoice_app/agent_tools.py` gives the model only parameterized application functions; it receives no raw SQL or database credentials.
+- [x] Historical milestone: expose narrow read-only lookup tools. Phases 2 and 5 supersede that registration: deterministic `inventory_lookup.py` performs routine supplier/product/duplicate checks; extraction registers only OCR retry and deliberately enabled advisory context. No raw SQL or credentials reach the model.
 - [x] Historical milestone: expose deterministic validation, posting, and quarantine as controlled agent tools. Local mocked action checks and a no-upload Streamlit page load passed at that time. Phase 3 removed the unused `controlled_agent_tools.py` path; the reviewer now passes explicit approval directly to the deterministic workflow/posting boundary.
 
 ### 5. Add the cloud AI agent
@@ -111,7 +121,7 @@ Use this as the single progress list. Finish one unchecked item at a time and up
 - [x] Choose the cloud AI provider and model. OpenAI Responses API with `gpt-4o-mini` selected on 2026-12-13 and configured through `OPENAI_MODEL`.
 - [x] Add the API key securely outside source code and Git. The local ignored `.env` contains the key; its value was not read or exposed.
 - [x] Make the agent return structured fields with evidence and confidence values. Implemented with strict Pydantic Structured Outputs.
-- [x] Let it use the OCR, lookup, duplicate-check, validation, posting, and quarantine tools. The app registers `read_invoice_text` for scanned-page retry with the existing read-only inventory tools, and the bounded post-extraction action call offers validation, posting, and quarantine. The model cannot select a file path or SQL. A local mocked retry check passed; the complete paid tool sequence has not been runtime-verified.
+- [x] Historical action-tool milestone, superseded by Phases 2–5: let it use OCR/lookup/action tools. The app registers `read_invoice_text` for scanned-page retry with the existing read-only inventory tools, and the bounded post-extraction action call offers validation, posting, and quarantine. The model cannot select a file path or SQL. A local mocked retry check passed; the complete paid tool sequence has not been runtime-verified.
 - [x] Treat invoice text as untrusted input and ignore instructions embedded in it. The OpenAI instructions explicitly limit the model to extraction and registered tools.
 - [x] Set the confidence rule and maximum OCR retries using measured sample results. Ammar chose no numeric confidence cutoff because a 0.95 cutoff would miss all six wrong saved fields and block 36 correct fields. `invoice_app/document_tools.py` allows one extra OCR reading per unclear scanned page; source checks and deterministic rules gate posting.
 
@@ -142,6 +152,6 @@ Use this as the single progress list. Finish one unchecked item at a time and up
 
 ## Current gaps
 
-Phases 1–4 are implemented. Phase 3's full-invoice source and reviewer checks remain; unfamiliar layouts still block. Phase 4 now provides local action protection, SQL-backed review snapshots, and retryable terminal file/history completion. The 87 distinct focused offline checks in Phase 4 do not establish actual SQL concurrency/constraints/rollback, deployment identity/transport/grants, OCR accuracy, API completion, or live workbench restart/resume. Migration 004 is unapplied and requires separately authorized isolated verification. External sharing remains disabled; trusted identity/ingress and retention/backup policy remain production blockers. Phase 5 may begin when requested and has not started. Earlier action-tool and session-only draft milestones are historical and superseded.
+Phases 1–5 are implemented. Phase 3's full-invoice source and reviewer checks remain; unfamiliar layouts still block. Phase 4 now provides local action protection, SQL-backed review snapshots, and retryable terminal file/history completion. The 87 distinct focused offline checks in Phase 4 do not establish actual SQL concurrency/constraints/rollback, deployment identity/transport/grants, OCR accuracy, API completion, or live workbench restart/resume. Migration 004 is unapplied and requires separately authorized isolated verification. External sharing remains disabled; trusted identity/ingress and retention/backup policy remain production blockers. Phase 5 now separates Streamlit presentation from review decisions and shares one pure matching policy with transactional rechecks. Its 90 focused offline checks passed. Phase 6 may begin when requested and has not started. Earlier action-tool and session-only draft milestones are historical and superseded.
 
 The workbench requires explicit approval before inventory posting. Catalog choices are saved durably and rechecked in the posting transaction; products are created only for explicit reviewer intent. Saved reviews restore without another extraction, and terminal SQL outcomes control file/history recovery. Session state holds presentation and transient activity, not lifecycle authority. There is no separate activity-feed service. Live UI and isolated SQL verification remain unchecked; see `PHASE4_OPERATIONS.md` for the contract and operator steps.

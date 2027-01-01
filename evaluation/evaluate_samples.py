@@ -17,7 +17,8 @@ from pathlib import Path
 import re
 import unicodedata
 
-from invoice_app.agent_tools import build_invoice_agent, check_invoice_catalog
+from invoice_app.invoice_agent import build_invoice_agent
+from invoice_app.inventory_lookup import check_invoice_catalog
 from invoice_app.database import DatabaseSettings
 from invoice_app.document_reader import DocumentReadError, read_invoice
 from invoice_app.invoice_agent import AgentSettings, InvoiceAgentError
@@ -202,7 +203,7 @@ def evaluate_invoice(
         "tool_calls": [asdict(call) for call in tool_calls], "usage": usage,
         "validation_issues": validation_issues,
         "source_validation_issues": validate_source_file(proposal, path) if proposal else None,
-        "catalog": check_invoice_catalog(proposal, database_settings) if check_catalog and proposal else None,
+        "catalog": asdict(check_invoice_catalog(proposal, database_settings)) if check_catalog and proposal else None,
         "proposal": proposal.model_dump(mode="json") if proposal else None,
         "raw_proposal": raw_proposal.model_dump(mode="json") if raw_proposal else None,
         "score": _score_invoice(answer, proposal),

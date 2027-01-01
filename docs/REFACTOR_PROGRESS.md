@@ -415,3 +415,149 @@ See `PHASE4_OPERATIONS.md` for configuration, least privilege, state/recovery
 contracts, limits, retention, and operator steps. **Phase 4 implementation is
 complete; Phase 5 can begin when requested**, with the isolated SQL and external
 deployment gates explicitly carried forward. Phase 5 has not started; stop here.
+
+## Phase 5 - complete (2027-01-01)
+
+Starting commit: `6c5d5fcdf06e263e62e8505c28708acfddc46857`, clean working tree.
+Confirmed Phases 1–4 from this record and the current review, workflow and posting
+boundaries. Used the recorded original audit context (`f9cc6df`, 1,049-line app);
+did not repeat the audit. Phase 4 had grown the entry point to 1,098 physical lines.
+Inspection stayed with requested modules, their direct consumers, offline fixtures,
+configuration/dependency declarations and continuation documentation.
+
+### Changes and preserved boundaries
+
+- `invoice_review.py` is the single cohesive review service. Its `ReviewState`
+  dataclass replaces the active UI dictionary; it owns upload staging/registration,
+  saved review restoration, reading/extraction orchestration, retries, durable OCR
+  reservations, catalog checks/search, product choices, readiness and reviewer
+  terminal actions. It has no Streamlit import, renderer or session-state access.
+  The optional context factory provides the existing progress spinners, with a
+  no-op default for ordinary Python callers. Events remain bounded and transient.
+- `app.py` composes actions and renders the existing tabs, forms, tables, labels,
+  evidence, source text and results. Business handlers no longer live in the app.
+  Shared initial/failed-upload read/extract logic saves the reading before any
+  extraction and the proposal before catalog approval. Explicit extraction retry
+  still retains the invoice-bound agent/cache and clears choices only on success.
+  Saved proposals, changed versions and terminal outcomes restore from SQL instead
+  of silently repeating paid extraction. Initial failures retain whole-invoice
+  quarantine; an explicit proposal retry failure stays available for review.
+- `inventory_lookup.match_products` and `apply_product_choice` are the canonical
+  pure policy for exact supplier SKU/barcode precedence, conflicting IDs, fallback
+  normalized-name matches, ambiguity and explicit selections/creation. Reviewer
+  intent can override a name match, never conflicting exact identifiers. Readiness
+  now uses the same decision that posting already enforced, so stale selections
+  cannot make a conflicting row appear ready. Inventory behavior is unchanged.
+- `invoice_posting.py` supplies independent fresh facts from its existing locked
+  queries to that policy. All SQL queries/transactions stay in their original
+  owners. Kept active-product and barcode rechecks (including both selected-product
+  reads), source/proposal/approval/draft validation, processed-only duplicate locks,
+  explicit creation, unique internal SKUs, Decimal stock/cost, mapping provenance,
+  commit/rollback handling and unchanged SellingPrice. No workbench cache can
+  authorize stock writes. `invoice_workflow.py` and `review_drafts.py` were inspected
+  and left unchanged; snapshot version 1, terminal/recovery semantics and public
+  posting/workflow/approval signatures remain.
+- `CatalogProduct`, `ProductMatch` and `CatalogCheck` are small dataclasses beside
+  existing Pydantic/dataclass models, without inheritance or an interface hierarchy.
+  Search and matching use typed values; UI display labels are no longer input to
+  product-selection logic. Existing individual lookup dictionary contracts remain.
+  Evaluation converts the typed catalog result at its JSON boundary and retains
+  CLI/report/eligibility behavior; historical result artifacts were not rewritten.
+- Merged the two responsibilities of `agent_tools.py` into existing owners:
+  `invoice_agent.build_invoice_agent` and `inventory_lookup.check_invoice_catalog`.
+  Migrated workbench, evaluation and test imports; deleted the old module, with no
+  forwarding implementation retained. Tool factory imports are local because OCR
+  and RAG schemas themselves use the adapter's `AgentTool`. Provider/model,
+  extraction instructions, request limits and retry/cache behavior are unchanged.
+- Updated README, development architecture, AGENTS current status, handoff and
+  checklist. Historical milestone/evaluation evidence remains; obsolete current
+  instructions about action tools and session-only drafts were corrected or marked
+  historical. No schema, migration, fixture, invoice, local data or secret changed.
+
+### Removal evidence and intentionally retained candidates
+
+Targeted `rg`/`git grep HEAD` groups covered definitions/imports/direct consumers,
+Streamlit and evaluation entry points, tests, current/historical docs, requirements,
+CI and tracked configuration; no fresh repository audit was performed.
+
+| Removed/replaced group | Reference evidence and reason |
+| --- | --- |
+| `agent_tools.py` | Its only live imports were app/evaluation and their tests. Both functions moved into existing responsibility owners; all imports and current development instructions migrated. Historical Phase 2 references retained as evidence. No declared external plugin/CLI interface was found. |
+| App review orchestration and three read/extract paths | Private handlers were called only by the workbench and AST-based offline harnesses. Replaced with one review service and one read/save/extract/save sequence, preserving distinct retry/quarantine outcomes. Migrated tests to direct service calls; removed the AST harness rather than keeping it alongside the replacement. |
+| Duplicate matching branches | Replaced review and posting decisions with the shared pure policy. Locked SQL reads, active/barcode/source checks and write guards retained deliberately. |
+| `_retry_catalog_checks` wrapper | Only workbench caller; it cleared errors immediately overwritten by catalog checks. UI now calls the existing service action directly. |
+| `posted_issues`, active-view `supplier_id` | Original `posted_issues` had one assignment and no reader; SQL issue history and the event issue count remain. Active-view supplier ID was assigned and read only by a migrated test; supplier identity still lives in the catalog result and real lookup/posting paths. |
+| Mixed-label catalog adapter, unused imports/binding | Only UI/mapping consumers of the display dictionaries; typed products remove dual-key fallbacks. Scoped symbol/reference checks removed obsolete test AST/import dependencies and the unused caught tool exception name; safe generic error output remains unchanged. |
+| Terminal caption branch inside review | An earlier terminal-result return made it unreachable. Actual terminal result rendering remains before that return. |
+| Legacy controlled agent actions | Already deleted in Phase 3 (245 lines); reference search found historical docs only, so no duplicate deletion or fabricated savings claimed. |
+
+Retained `OpenAIInvoiceAgent.extract_file`, database setup/read helpers
+(`ensure_database`, `apply_schema`, `verify_read` and their helpers), and SDK output
+conversion fallbacks. Some have no direct current app caller, but the original
+protected-interface record or operator guidance identifies them as public/manual
+interfaces, or SDK use remains plausible. Absence of an internal caller is not
+sufficient deletion evidence. `inventory_service.generate_internal_sku` has live
+posting/test consumers; it is not an abandoned wrapper. Workflow quarantine entry
+points have live review consumers. All six direct dependencies have actual runtime
+imports; constraints are the reproducible transitive snapshot. **No unused
+dependency declaration was confirmed**, so requirements/constraints were retained.
+
+### Compact physical line/module summary
+
+Counts use physical `splitlines()` against starting HEAD, without targeting a
+line-count threshold. Tests/docs are excluded from this application/evaluation table.
+
+| Path | Before | After |
+| --- | ---: | ---: |
+| `app.py` | 1,098 | 621 |
+| `invoice_app/agent_tools.py` | 151 | deleted |
+| `invoice_app/invoice_review.py` | — | 477 |
+| `invoice_app/inventory_lookup.py` | 165 | 321 |
+| `invoice_app/inventory_views.py` | 187 | 180 |
+| `invoice_app/invoice_agent.py` | 438 | 463 |
+| `invoice_app/invoice_models.py` | 314 | 346 |
+| `invoice_app/invoice_posting.py` | 492 | 460 |
+| `evaluation/evaluate_samples.py` | 349 | 350 |
+| **Changed application/evaluation paths total** | **3,194** | **3,218** |
+
+The entry point loses 477 lines; named review/catalog state and the shared policy
+make implicit contracts explicit. Overall these paths grow by 24 lines, rather than
+claiming code movement as deletion. Runtime Python file count including `app.py`
+stays **20 → 20**: one cohesive review module replaces the scattered composition
+module. Added `tests/test_review.py` (12 behavior checks); adapted four existing test
+modules and the evaluation consumer. Six current project/instruction documents
+were updated. No new folders, dependencies, framework or alternate implementation.
+
+### Focused offline verification and next phase
+
+Authorized command through RTK and the existing pinned ignored environment:
+
+```text
+rtk proxy tmp/phase1-venv/Scripts/python.exe -m unittest tests.test_review tests.test_extraction_flow tests.test_posting tests.test_approval_workflow tests.test_phase4 tests.test_evaluation -v
+```
+
+- Initial focused run: **90 checks, 89 passed, one test-fixture error**. The new UI
+  fake returned zero columns; supplying fake columns fixed it. Only that check
+  reran and passed; no production change was required for the error.
+- After final removal of unused active supplier state/redundant catalog-retry
+  wrapper: the two affected catalog/UI composition checks passed. **90 distinct
+  checks passed overall**; there was no repeated full focused run or full-suite run.
+- Migrated one old evaluation assertion to Phase 4's already-existing generic
+  tool-error output; production error redaction did not change.
+- Final scoped Python syntax, unused-import inspection and `git diff --check`
+  passed. The new service contains no Streamlit rendering/session-state references.
+  Diff review confirms workflow/durable snapshots, SQL/schema/migrations, samples,
+  historical evaluation artifacts, dependency pins and local working data unchanged.
+
+The guards reject real network/model/database connections, document opening and OCR.
+SQL/reader/model/UI dependencies were fakes. Disposable upload/recovery tests use
+temporary non-invoice bytes. These checks do not establish SQL Server locking,
+concurrency, constraints, real rollback, actual unknown-commit behavior, OCR accuracy,
+paid API completion or live Streamlit behavior. No paid API, RAG, live SQL, OCR run,
+real invoice, deployment, publication, commit, push or merge was performed.
+
+**Phase 5 is complete; Phase 6 is ready for its separately requested scope and has
+not started.** Carry forward migration 004 (unapplied), isolated SQL race/rollback/
+recovery verification, live restart/resume, trusted SQL transport/runtime grants,
+shared identity/authorization/ingress and retention/backup policy. External sharing
+remains disabled. See `PHASE4_OPERATIONS.md` for those existing operational gates.

@@ -1,15 +1,17 @@
 """Offline approval, quarantine, and actual workbench-handler contracts."""
 
-import ast
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import MagicMock, Mock, patch
+from unittest.mock import MagicMock, patch
 
 from invoice_app import invoice_workflow as workflow
 from invoice_app import invoice_quarantine as quarantine
 from invoice_app.invoice_models import InvoiceApproval
 from invoice_app.invoice_posting import InvoicePostingError, PostingResult
 from tests.helpers import OfflineTestCase, proposal
+from invoice_app import invoice_review as review
+from invoice_app.invoice_models import CatalogProduct
+from tests.test_extraction_flow import review_state
 
 
 class ApprovalWorkflowTests(OfflineTestCase):
@@ -72,23 +74,6 @@ class ApprovalWorkflowTests(OfflineTestCase):
 
 
 class WorkbenchApprovalTests(OfflineTestCase):
-    def handlers(self, result):
-        """Execute actual mapping/approval handlers with injected UI/backend fakes."""
-        path = Path(__file__).resolve().parent.parent / "app.py"
-        tree = ast.parse(path.read_text(encoding="utf-8"))
-        functions = ast.Module(body=[node for node in tree.body
-                                    if isinstance(node, ast.FunctionDef)
-                                    and node.name in {"_resolve_line", "_approve_invoice"}], type_ignores=[])
-        namespace = dict(
-            InvoiceApproval=InvoiceApproval, InvoicePostingError=InvoicePostingError,
-            InvoiceWorkflowError=workflow.InvoiceWorkflowError,
-            st=MagicMock(), _utc_now=Mock(return_value="offline-time"), _add_event=Mock(),
-            require_permission=Mock(), _save_review=Mock(return_value=True),
-            _draft_posting_ready=Mock(return_value=True), process_extracted_invoice=Mock(return_value=result),
-        )
-        exec(compile(functions, str(path), "exec"), namespace)
-        return namespace
-
     def test_reviewer_mapping_and_approval_use_one_backend_contract_once(self):
         for duplicate in (False, True):
             with self.subTest(duplicate=duplicate):
@@ -96,26 +81,27 @@ class WorkbenchApprovalTests(OfflineTestCase):
                     status="Duplicate" if duplicate else "Processed", invoice_id=None,
                     stored_file_path=None, message="offline", issues=(), line_count=0 if duplicate else 2,
                 )
-                functions = self.handlers(result)
+                backend = self.enterContext(patch.object(review, "process_extracted_invoice", return_value=result))
+                self.enterContext(patch.object(review, "save_review", return_value=True))
+                self.enterContext(patch.object(review, "draft_posting_ready", return_value=True))
                 invoice = proposal()
                 invoice.items.append(invoice.items[0].model_copy(deep=True, update={"line_number": 2}))
-                draft = dict(
+                draft = review_state(
                     stored_path="fictional.pdf", original_name="fictional.pdf", selected_products={},
                     draft_id="offline-id", draft_version=1,
                     selected_product_details={}, new_product_lines=[1, 2], lookup_errors=[],
                     duplicate_result={"is_duplicate": duplicate},
                     agent_run=SimpleNamespace(proposal=invoice, validation_issues=()),
                 )
-                functions["_resolve_line"](draft, 1, {"Product ID": 8, "Internal SKU": "EXISTING-8", "Product": "Blue Pen"})
-                functions["_approve_invoice"](draft, record_duplicate=duplicate)
-                functions["_approve_invoice"](draft, record_duplicate=duplicate)
-                backend = functions["process_extracted_invoice"]
+                review.resolve_line(draft, 1, CatalogProduct(8, "EXISTING-8", "Blue Pen"))
+                review.approve_invoice(draft, record_duplicate=duplicate)
+                review.approve_invoice(draft, record_duplicate=duplicate)
                 backend.assert_called_once()
                 self.assertEqual(backend.call_args.kwargs["approval"], InvoiceApproval(
                     approved=True, selected_products={1: 8}, create_new_line_numbers=(2,),
                 ))
-                self.assertIs(draft["workflow_result"], result)
-                self.assertFalse(draft["posting_in_progress"])
+                self.assertIs(draft.workflow_result, result)
+                self.assertFalse(draft.posting_in_progress)
 
 
 class QuarantineWriteTests(OfflineTestCase):

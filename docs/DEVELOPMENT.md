@@ -80,13 +80,43 @@ GitHub actually runs it. Running the application remains:
 
 ## Phase 2 extraction and evaluation
 
-`invoice_app.agent_tools.build_invoice_agent(path, reading)` is the single shared
+`invoice_app.invoice_agent.build_invoice_agent(path, reading)` is the single shared
 factory for the workbench and evaluation. It registers a file-bound OCR retry for
 scanned invoices and advisory Public-RAG only when `RAG_ENABLED=true`. It does not
 inspect SQL configuration or register catalog, duplicate, posting, or quarantine
-tools. `check_invoice_catalog` runs the existing review matching rules in Python.
+tools. `invoice_app.inventory_lookup.check_invoice_catalog` runs review matching in Python.
 It caches identical SQL reads within one catalog pass; a reviewer-requested refresh
 starts fresh. Approval still rechecks the database in the posting transaction.
+
+Phase 5 merged the former `agent_tools.py` responsibilities into these owners;
+there is no forwarding compatibility module. Catalog checks now return the small
+`CatalogCheck` / `ProductMatch` dataclasses and reviewer search returns
+`CatalogProduct`, all defined beside the existing models in `invoice_models.py`.
+Only UI table construction uses display labels. Evaluation converts catalog
+dataclasses to dictionaries at its JSON boundary; CLI flags, saved eligibility
+fields and report behavior remain. Existing individual lookup dictionaries,
+`InvoiceApproval`, posting/workflow signatures and durable snapshot version 1
+remain unchanged.
+
+`invoice_review.py` owns active `ReviewState`, upload registration, reading and
+extraction retries, catalog refresh, reviewer choices, readiness and terminal
+actions. It imports no Streamlit renderer and needs no session-state facade.
+An optional context factory provides the existing progress spinners; ordinary
+callers use a no-op context. SQL `review_drafts.py` remains lifecycle authority;
+active clients/events are not persisted or treated as resumed approval.
+`app.py` composes these actions and renders the same tables, forms and tabs.
+`match_products` and `apply_product_choice` are the canonical pure decision
+functions. Posting supplies fresh locked facts, then retains its independent
+active-product, barcode, duplicate, source and durable-draft checks before writes.
+
+The authorized Phase 5 focused command (not a full-suite run) was:
+
+```powershell
+.\tmp\phase1-venv\Scripts\python.exe -m unittest tests.test_review tests.test_extraction_flow tests.test_posting tests.test_approval_workflow tests.test_phase4 tests.test_evaluation -v
+```
+
+See `REFACTOR_PROGRESS.md` for the one fixture correction and affected follow-ups.
+These checks use fakes; they do not exercise real SQL, paid APIs, OCR or live UI.
 
 The extraction adapter has independent positive limits, configurable in `.env`:
 
