@@ -5,6 +5,8 @@ Only deterministic Python services see it; it is never an agent tool.
 """
 
 from dataclasses import dataclass
+from contextlib import contextmanager
+from contextvars import ContextVar
 import os
 from pathlib import Path
 from typing import Any, Protocol, TYPE_CHECKING, runtime_checkable
@@ -19,6 +21,17 @@ if TYPE_CHECKING:
 
 
 PROJECT_DIR = Path(__file__).resolve().parents[2]
+_selected_store = ContextVar("selected_inventory_store", default=None)
+
+
+@contextmanager
+def using_store(store):
+    """Bind existing services to a client's source, without changing the environment."""
+    token = _selected_store.set(store)
+    try:
+        yield
+    finally:
+        _selected_store.reset(token)
 
 
 class StorageError(RuntimeError):
@@ -115,6 +128,15 @@ class StorageSettings:
             raise StorageError("Unsupported inventory source.")
         if self.source != "sqlserver" and self.path is None:
             raise StorageError("A local inventory path is required.")
+        if self.path is not None:
+            path = self.path if self.path.is_absolute() else PROJECT_DIR / self.path
+            path = path.resolve()
+            if str(path).startswith("\\\\"):
+                raise StorageError("File inventory sources must be on a private local disk, not a network share.")
+            suffixes = {"sqlite": {".db", ".sqlite", ".sqlite3"}, "json": {".json"}, "excel": {".xlsx"}}
+            if self.source == "sqlserver" or path.suffix.lower() not in suffixes[self.source]:
+                raise StorageError("INVENTORY_PATH has the wrong extension for this source.")
+            object.__setattr__(self, "path", path)
 
     @classmethod
     def from_environment(cls):
@@ -132,19 +154,13 @@ class StorageSettings:
         if not raw_path and source != "sqlite":
             raise StorageError("Set INVENTORY_PATH for Excel or JSON storage.")
         path = Path(raw_path) if raw_path else Path("data/inventory.sqlite3")
-        if not path.is_absolute():
-            path = PROJECT_DIR / path
-        path = path.resolve()
-        if str(path).startswith("\\\\"):
-            raise StorageError("File inventory sources must be on a private local disk, not a network share.")
-        suffix = {"sqlite": {".db", ".sqlite", ".sqlite3"}, "json": {".json"}, "excel": {".xlsx"}}[source]
-        if path.suffix.lower() not in suffix:
-            raise StorageError("INVENTORY_PATH has the wrong extension for this source.")
         return cls(source, path)
 
 
 def get_store(settings=None) -> InventoryStore:
     """Select without opening/creating a source or importing optional drivers."""
+    if settings is None and _selected_store.get() is not None:
+        return _selected_store.get()
     from invoice_app.database import DatabaseSettings
     from invoice_app.storage.sql_store import SQLiteStore, SQLServerStore
 

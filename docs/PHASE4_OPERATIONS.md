@@ -1,9 +1,11 @@
 # Local review storage and recovery
 
-Run from the project directory with `streamlit run app.py`. The tracked
-`.streamlit/config.toml` binds to `127.0.0.1`, preserves CORS/XSRF protection,
-and limits uploads to 25 MB. Runtime checks inspect the effective address, so a
-CLI/environment override to a non-loopback address fails closed. Local access
+The V2 normal entry point is `python app.py` (NiceGUI, loopback port 8080).
+Runtime/browser acceptance is pending in `REFACTOR_V2.md`. The retained fallback
+starts with `streamlit run invoice_app/ui/streamlit_fallback.py`; its tracked
+`.streamlit/config.toml` binds to `127.0.0.1` and preserves CORS/XSRF protection.
+Both UIs limit uploads to 25 MB. Runtime checks inspect the selected UI's effective
+listener, so a non-loopback address fails closed. Local access
 trusts the OS user and local machine. Do not expose it through a tunnel or reverse
 proxy: this is not an authenticated shared deployment.
 

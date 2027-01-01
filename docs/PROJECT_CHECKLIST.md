@@ -1,6 +1,6 @@
 # Project Checklist
 
-This is the historical V1 checklist and acceptance context. [`REFACTOR_V2.md`](../REFACTOR_V2.md) is the single V2 scope and progress tracker; continue its next unfinished phase, exactly one per chat. Historical stack decisions and completed V1 phases below do not describe V2 implementation or authorize new verification. Keep their evidence intact. The tracker now points to Phase 5; Phase 4's retained-reader decision, local OCR evidence and remaining acceptance gates are recorded there.
+This is the historical V1 checklist and acceptance context. [`REFACTOR_V2.md`](../REFACTOR_V2.md) is the single V2 scope and progress tracker; continue its next unfinished phase, exactly one per chat. Historical stack decisions and completed V1 phases below do not describe V2 implementation or authorize new verification. Keep their evidence intact. The tracker records Phase 5's NiceGUI implementation, static/dependency checks and pending test/browser gates; the Streamlit fallback remains until authorized replacement acceptance. Phase 6 is next and has not started.
 
 ## Decisions already made
 

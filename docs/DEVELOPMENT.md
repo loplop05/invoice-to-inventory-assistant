@@ -116,7 +116,7 @@ The workflow is committed configuration; a hosted CI run is only verified after
 GitHub actually runs it. Running the application remains:
 
 ```powershell
-.\.venv\Scripts\python.exe -m streamlit run app.py
+.\.venv\Scripts\python.exe app.py
 ```
 
 ## Phase 2 extraction and evaluation
@@ -145,7 +145,19 @@ actions. It imports no Streamlit renderer and needs no session-state facade.
 An optional context factory provides the existing progress spinners; ordinary
 callers use a no-op context. SQL `review_drafts.py` remains lifecycle authority;
 active clients/events are not persisted or treated as resumed approval.
-`app.py` composes these actions and renders the same tables, forms and tabs.
+`app.py` now starts NiceGUI on `127.0.0.1:8080`. `invoice_app/ui/workbench.py`
+and `pages.py` compose the existing services into four views. Each page owns its
+review/source/action lock. Worker calls explicitly enter the source and permission
+contexts; no global environment mutation selects a source. Field corrections go
+through `invoice_review.correct_review`, preserve raw extraction/source evidence,
+clear choices and revalidate. Posting independently checks the actual file and
+current stored draft. The retained previous renderer is started only with
+`python -m streamlit run invoice_app/ui/streamlit_fallback.py --server.address 127.0.0.1`.
+Remove that fallback/dependency only after authorized replacement acceptance.
+NiceGUI 4.2.0 and its resolved dependencies are pinned in the existing files;
+AnyIO 4.14.2 is required by this NiceGUI release. Installation and metadata/syntax
+checks do not establish UI acceptance. No Phase 5 tests or browser run are authorized
+or claimed by these instructions; consult the V2 tracker for the verification gate.
 `match_products` and `apply_product_choice` are the canonical pure decision
 functions. Posting supplies fresh locked facts, then retains its independent
 active-product, barcode, duplicate, source and durable-draft checks before writes.

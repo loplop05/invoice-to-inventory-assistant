@@ -2,6 +2,7 @@
 
 from dataclasses import replace
 from pathlib import Path
+import asyncio
 import runpy
 import sys
 from tempfile import TemporaryDirectory
@@ -14,6 +15,7 @@ from invoice_app.invoice_agent import AgentRun, InvoiceAgentError
 from invoice_app.invoice_models import CatalogProduct
 from tests.helpers import OfflineTestCase, proposal, reading
 from tests.test_extraction_flow import review_state
+from invoice_app.storage.base import get_store, using_store, StorageSettings, StorageError
 
 
 PEN = CatalogProduct(5, "EXISTING-5", "Blue Pen")
@@ -171,6 +173,91 @@ class ReviewTests(OfflineTestCase):
         self.assertEqual(draft.workflow_error, "reload SQL")
         self.assertFalse(draft.posting_in_progress)
 
+    def test_source_binding_is_nested_and_does_not_change_other_contexts(self):
+        from contextvars import Context
+        original = get_store()
+        first = get_store(StorageSettings("sqlite", Path("offline/first.sqlite3")))
+        second = get_store(StorageSettings("json", Path("offline/second.json")))
+        with using_store(first):
+            self.assertIs(get_store(), first)
+            self.assertEqual(Context().run(get_store).identity, original.identity)
+            with using_store(second):
+                self.assertIs(get_store(), second)
+                self.assertIs(get_store(first), first)
+            self.assertIs(get_store(), first)
+        self.assertEqual(get_store().identity, original.identity)
+        for kind, path in (("json", "wrong.xlsx"), ("excel", "wrong.json"),
+                           ("sqlite", r"\\server\share\inventory.sqlite3")):
+            with self.subTest(kind=kind), self.assertRaises(StorageError):
+                StorageSettings(kind, Path(path))
+
+    def test_corrections_preserve_evidence_and_raw_values_and_clear_old_choices(self):
+        draft = review_state(agent_run=self.run_result(), reading=reading(),
+                             selected_products={1: 5}, new_product_lines=[1])
+        raw = draft.agent_run.proposal.model_copy(deep=True)
+        saved = SimpleNamespace(status="PendingReview", version=draft.draft_version)
+        with patch.object(review, "review_source", return_value=SimpleNamespace(load_draft=Mock(return_value=saved))), \
+                patch.object(review, "save_review", return_value=True), patch.object(review, "catalog_checks") as catalog:
+            review.correct_review(draft, {"invoice_number": "00042", "1.unit_purchase_cost": "NaN"})
+        self.assertEqual(draft.agent_run.proposal.invoice_number.value, "00042")
+        self.assertEqual(draft.agent_run.proposal.invoice_number.evidence, raw.invoice_number.evidence)
+        self.assertEqual(draft.agent_run.raw_proposal, raw)
+        self.assertEqual(draft.selected_products, {})
+        self.assertEqual(draft.new_product_lines, [])
+        self.assertTrue(draft.agent_run.validation_issues)
+        self.assertFalse(review.draft_posting_ready(draft, draft.agent_run))
+        catalog.assert_called_once()
+
+    def test_stale_correction_never_mutates_or_saves_the_proposal(self):
+        draft = review_state(agent_run=self.run_result(), reading=reading())
+        original = draft.agent_run
+        saved = SimpleNamespace(status="PendingReview", version=draft.draft_version + 1)
+        with patch.object(review, "review_source", return_value=SimpleNamespace(load_draft=Mock(return_value=saved))), \
+                patch.object(review, "save_review") as save, self.assertRaises(review.DraftError):
+            review.correct_review(draft, {"1.quantity": "10"})
+        self.assertIs(draft.agent_run, original)
+        save.assert_not_called()
+
+    def test_unknown_posting_outcome_requires_reload_before_another_post(self):
+        draft = review_state(agent_run=self.run_result(), workflow_error="Unknown commit outcome")
+        with patch.object(review, "process_extracted_invoice") as post:
+            review.approve_invoice(draft, record_duplicate=True)
+        post.assert_not_called()
+        self.assertFalse(review.draft_posting_ready(draft, draft.agent_run))
+
+    def test_nicegui_controller_ignores_repeated_clicks_and_keeps_clients_separate(self):
+        # Import presentation against minimal UI doubles, not a running web server.
+        ui = MagicMock()
+        ui.refreshable.side_effect = lambda function: function
+        fake_pages = SimpleNamespace(render_history=Mock(), render_inventory=Mock(),
+                                     render_settings=Mock(), table=Mock())
+        async def scenario():
+            released = asyncio.Event()
+            async def io_bound(callback, *args, **kwargs):
+                await released.wait()
+                return callback(*args, **kwargs)
+            framework = SimpleNamespace(ui=ui, run=SimpleNamespace(io_bound=io_bound),
+                                        events=SimpleNamespace(UploadEventArguments=object))
+            with patch.dict(sys.modules, {"nicegui": framework, "invoice_app.ui.pages": fake_pages}):
+                module = runpy.run_path(str(Path(__file__).resolve().parent.parent / "invoice_app/ui/workbench.py"))
+            first, second = module["Workbench"](), module["Workbench"]()
+            first.draw = SimpleNamespace(refresh=Mock())
+            first.call = Mock(return_value="completed")
+            accept = Mock()
+            action = asyncio.create_task(first.perform("Posting approved invoice", Mock(), accept=accept))
+            await asyncio.sleep(0)
+            await first.perform("Repeated click", Mock())
+            self.assertTrue(first.lock.locked())
+            self.assertFalse(second.lock.locked())
+            first.edits["1.quantity"] = "3"
+            self.assertEqual(second.edits, {})
+            released.set()
+            await action
+            first.call.assert_called_once()
+            accept.assert_called_once_with("completed")
+            self.assertFalse(first.lock.locked())
+        asyncio.run(scenario())
+
     def test_ui_composes_the_service_and_renders_typed_catalog_rows(self):
         st = MagicMock()
         st.get_option.return_value = "127.0.0.1"
@@ -179,7 +266,7 @@ class ReviewTests(OfflineTestCase):
         st.session_state = {}
         st.button.return_value = False
         with patch.dict(sys.modules, {"streamlit": st}):
-            ui = runpy.run_path(str(Path(__file__).resolve().parent.parent / "app.py"))
+            ui = runpy.run_path(str(Path(__file__).resolve().parent.parent / "invoice_app/ui/streamlit_fallback.py"))
             draft = review_state(agent_run=self.run_result(), match_results={1: match_products((PEN,), ())})
             ui["_render_line_review"](draft, draft.agent_run)
         rows = st.dataframe.call_args_list[0].args[0]

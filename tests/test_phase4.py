@@ -7,6 +7,7 @@ from dataclasses import replace
 from hashlib import sha256
 import json
 import os
+import runpy
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import MagicMock, Mock, patch
@@ -36,6 +37,49 @@ def saved_draft(**changes):
 
 
 class IdentityAndTransportTests(OfflineTestCase):
+    def test_nicegui_upload_limit_rejects_declared_and_chunked_oversize(self):
+        import asyncio
+        import sys
+        from unittest.mock import AsyncMock
+        from starlette.formparsers import MultiPartException
+        ui = MagicMock()
+        ui.page.side_effect = lambda *args, **kwargs: lambda function: function
+        framework = SimpleNamespace(app=SimpleNamespace(add_middleware=Mock()), ui=ui)
+        with patch.dict(sys.modules, {"nicegui": framework,
+                                      "invoice_app.ui.workbench": SimpleNamespace(Workbench=Mock())}):
+            module = runpy.run_path(str(Path(__file__).resolve().parent.parent / "app.py"))
+        limit = module["UploadLimit"]
+        async def scenario():
+            scope = {"type": "http", "path": "/_nicegui/client/fake/upload/1",
+                     "headers": [(b"content-length", b"9")]}
+            downstream, receive, send = AsyncMock(), AsyncMock(), AsyncMock()
+            await limit(downstream)(scope, receive, send)
+            downstream.assert_not_called()
+            self.assertEqual(send.call_args_list[0].args[0]["status"], 413)
+            scope["headers"] = []
+            receive.return_value = {"type": "http.request", "body": b"123456789"}
+            async def parser(scope, incoming, send):
+                await incoming()
+            with self.assertRaises(MultiPartException):
+                await limit(parser)(scope, receive, send)
+        with patch.dict(limit.__call__.__globals__, {"MAX_UPLOAD_BYTES": 8}):
+            asyncio.run(scenario())
+
+    def test_nicegui_permissions_check_the_effective_listener_and_reset_context(self):
+        listener = SimpleNamespace(config=SimpleNamespace(host="127.0.0.1", uds=None, fd=None))
+        fake_server = SimpleNamespace(Server=SimpleNamespace(instance=listener))
+        import sys
+        with patch.dict(sys.modules, {"nicegui.server": fake_server}), access.nicegui_access():
+            self.assertTrue(access.require_permission("read").startswith("local:"))
+            listener.config.host = "0.0.0.0"
+            with self.assertRaises(access.AccessDenied):
+                access.require_permission("post")
+            listener.config.host, listener.config.fd = "127.0.0.1", 3
+            with self.assertRaises(access.AccessDenied):
+                access.require_permission("read")
+        with patch("streamlit.get_option", return_value="0.0.0.0"), self.assertRaises(access.AccessDenied):
+            access.require_permission("read")
+
     def test_shared_mode_and_nonloopback_override_fail_closed(self):
         for mode, address in (("shared", "127.0.0.1"), ("local", "0.0.0.0"), ("local", None)):
             with self.subTest(mode=mode, address=address), patch.dict(os.environ, {"APP_DEPLOYMENT": mode}), \

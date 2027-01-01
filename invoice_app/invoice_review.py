@@ -5,7 +5,7 @@ bounded events and invoice-bound extraction client. It never resumes approval.
 """
 
 from contextlib import nullcontext
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from pathlib import Path
 import re
@@ -17,7 +17,10 @@ from pydantic_ai import Tool
 from invoice_app.access import AccessDenied, require_permission
 from invoice_app.document_reader import DocumentReadError, InvoiceReading, read_invoice
 from invoice_app.invoice_agent import AgentRun, InvoiceAgentError, OpenAIInvoiceAgent, build_invoice_agent
-from invoice_app.invoice_models import CatalogProduct, InvoiceApproval, InvoiceProposal, ProductMatch, normalize_identifier
+from invoice_app.invoice_models import (
+    CatalogProduct, InvoiceApproval, InvoiceProposal, ProductMatch,
+    normalize_identifier, validate_invoice_proposal,
+)
 from invoice_app.inventory_lookup import apply_product_choice
 from invoice_app.inventory_views import InventoryViewError, load_invoice_details
 from invoice_app.invoice_workflow import (
@@ -28,6 +31,7 @@ from invoice_app.review_drafts import (
     DraftError, TERMINAL, create_draft, save_draft, restore_snapshot, reserve_ocr_retry,
 )
 from invoice_app.resource_limits import MAX_FILE_BYTES
+from invoice_app.source_validation import validate_source_reading
 from invoice_app.storage.base import InventoryStore, StorageError, get_store
 
 
@@ -240,7 +244,8 @@ def draft_posting_ready(draft: ReviewState, run: AgentRun) -> bool:
         review_source(draft)
     except DraftError:
         return False
-    if (draft.persistence_error or run.validation_issues or draft.lookup_errors
+    if (draft.workflow_result is not None or draft.workflow_error or draft.persistence_error
+            or run.validation_issues or draft.lookup_errors
             or draft.posting_in_progress or not Path(draft.stored_path).is_file()
             or (draft.duplicate_result or {}).get("is_duplicate")):
         return False
@@ -248,9 +253,41 @@ def draft_posting_ready(draft: ReviewState, run: AgentRun) -> bool:
                for item in run.proposal.items)
 
 
+def correct_review(draft: ReviewState, values: dict[str, str]) -> None:
+    """Save reviewer corrections without changing source evidence or posting stock."""
+    require_permission("review")
+    source = review_source(draft)
+    saved = source.load_draft(draft.draft_id)
+    if saved.status in TERMINAL or saved.version != draft.draft_version:
+        raise DraftError("The saved review changed or completed. Reload it before correcting fields.")
+    if draft.agent_run is None or draft.reading is None or draft.workflow_error or draft.persistence_error:
+        raise DraftError("Reload a saved extracted review before correcting fields.")
+    proposal = draft.agent_run.proposal.model_copy(deep=True)
+    fields = {name: getattr(proposal, name) for name in (
+        "supplier_name", "invoice_number", "invoice_date", "subtotal", "tax", "total")}
+    for item in proposal.items:
+        for name in ("product_name", "supplier_sku", "barcode", "quantity", "unit_purchase_cost"):
+            fields[f"{item.line_number}.{name}"] = getattr(item, name)
+    if not values.keys() <= fields.keys() or any(not isinstance(v, str) or len(v) > 2000 for v in values.values()):
+        raise DraftError("A review correction is unsupported or too long.")
+    for key, value in values.items():
+        if fields[key] is None:
+            raise DraftError("An absent optional field cannot be added without source evidence.")
+        fields[key].value = value if value.strip() else None
+    issues = validate_invoice_proposal(proposal)
+    issues.extend(validate_source_reading(proposal, draft.reading))
+    draft.agent_run = replace(draft.agent_run, proposal=proposal, validation_issues=tuple(issues),
+                              raw_proposal=draft.agent_run.raw_proposal or draft.agent_run.proposal)
+    reset_line_choices(draft, "Reviewer corrections require fresh catalog checks.")
+    draft.match_results, draft.duplicate_result, draft.lookup_errors = {}, None, []
+    add_event(draft, "Invoice fields corrected", "Reviewer action", "Recorded", {"fields": sorted(values)})
+    if save_review(draft):
+        catalog_checks(draft, proposal)
+
+
 def approve_invoice(draft: ReviewState, *, record_duplicate: bool = False, busy=nullcontext) -> None:
     require_permission("post")
-    if draft.persistence_error:
+    if draft.persistence_error or draft.workflow_error:
         return
     if draft.posting_in_progress or draft.workflow_result is not None:
         return

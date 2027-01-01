@@ -1,6 +1,11 @@
 # Invoice-to-Inventory Assistant
 
-A beginner-friendly Python/Streamlit MVP with selectable local or SQL Server inventory storage.
+A beginner-friendly Python/NiceGUI MVP with selectable local or SQL Server inventory storage.
+
+V2 Phase 5 provides Workbench, Inventory, History and Settings in the normal
+`python app.py` entry point. UI implementation is **complete; runtime/browser
+acceptance is pending**. The previous Streamlit renderer and its dependency remain
+as a temporary fallback until the replacement passes authorized acceptance.
 
 V2 Phase 2 implements SQLite, JSON and Excel adapters alongside SQL Server.
 Implementation is **complete; verification is pending**. Invoice numbers and item
@@ -18,7 +23,14 @@ gates in [the V2 tracker](REFACTOR_V2.md).
 
 ## Current implementation
 
-The Streamlit app accepts English PDFs and invoice photos, saves each upload under `data/inbox`, reads selectable PDF text, and uses Tesseract OCR for scanned pages. The OpenAI Responses API extracts invoice fields with source evidence. The Invoice Agent Workbench shows invoice details and source text beside the line review, performs read-only catalog and duplicate lookups in the selected source, and lets the reviewer resolve uncertain matches.
+The NiceGUI app accepts English PDFs and invoice photos, saves each upload under `data/inbox`, reads selectable PDF text, and uses Tesseract OCR for scanned pages. Uploading saves a draft; **Analyze invoice** starts extraction through the configured OpenAI Responses model. The workbench shows original pages and source text beside editable invoice fields and catalog choices. Save corrections to revalidate source evidence and refresh matches; prior catalog choices are cleared. OCR, model and storage work runs outside the UI event loop. Activity shows actual recorded events and current workflow stages.
+
+Settings verifies an existing source with read-only operations and selects it only
+for the current page session. Pending open or saved reviews block switching away
+from their source. Verification of the same source retains the open review.
+Reopening the page returns to the environment-configured source; select an alternate
+source again to restore its saved drafts. No settings, secrets or data are migrated
+or rewritten by selection. Excel and JSON remain single-writer local stores.
 
 Inventory changes require the explicit **Approve and post invoice** action. Reviewers can select an existing catalog item or explicitly request a new product for an unmatched line. Python revalidates the complete invoice and posts it atomically; duplicates are skipped and recorded, and invalid or unreadable invoices can be quarantined without stock changes. Source-backed review drafts restore evidence and product choices without another extraction; transient activity and active clients remain session-only. V1 SQL setup and migration 004 were verified against an isolated local SQL database on 2027-01-01. The `sample_invoices` folder contains ten fictional JOD invoices.
 
@@ -32,7 +44,8 @@ machine-specific startup command in [release acceptance](docs/RELEASE_ACCEPTANCE
 
 ## Project structure
 
-- `app.py` - Streamlit entry point and workbench.
+- `app.py` - local NiceGUI entry point; `invoice_app/ui/` contains the four views.
+- `invoice_app/ui/streamlit_fallback.py` - temporary previous renderer, retained until authorized NiceGUI acceptance.
 - `invoice_app/invoice_review.py` - typed active review state, reading/extraction retries, mapping choices, readiness and reviewer actions, without Streamlit rendering.
 - `invoice_app/inventory_lookup.py` - read-only SQL lookups and the shared pure matching policy; posting independently reloads catalog facts under transaction locks.
 - `invoice_app/` - OCR, extraction, validation, database, inventory, and posting modules.
@@ -82,10 +95,18 @@ and no source is selected, startup stops instead of switching data. The existing
 Prepare the selected source, then start the single app:
 
 ```powershell
-.\.venv\Scripts\python.exe -m streamlit run app.py --server.address 127.0.0.1
+.\.venv\Scripts\python.exe app.py
 ```
 
-Open the printed loopback URL. Upload/extraction may send invoice text to the
+Open `http://127.0.0.1:8080`. The listener is fixed to loopback and remote sharing
+stays disabled. If the new UI needs investigation before acceptance, the retained
+fallback is started explicitly with:
+
+```powershell
+.\.venv\Scripts\python.exe -m streamlit run invoice_app/ui/streamlit_fallback.py --server.address 127.0.0.1
+```
+
+Analysis and extraction retries may send invoice text to the
 configured OpenAI service and incur usage costs; startup alone does not extract
 an invoice. Optional Public-RAG stays disabled. Uploaded files and credentials
 are ignored by Git. Keep write access to `data/inbox`, `data/processed`, and

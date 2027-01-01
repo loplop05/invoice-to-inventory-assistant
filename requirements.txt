@@ -1,11 +1,13 @@
 # Python 3.11, Windows x64. See docs/DEVELOPMENT.md.
 -c constraints.txt
 streamlit==1.52.2
+nicegui==4.2.0
+starlette==1.11.2
 pymupdf==1.28.2
 openai==2.54.0
 pydantic==2.14.1
 pydantic-ai-slim[openai,retries]==1.107.8
 python-dotenv==1.2.2
 filelock==3.20.3
-# Used directly for photo pixel validation, not only through Streamlit.
+# Used directly for photo pixel validation.
 pillow==12.3.0
