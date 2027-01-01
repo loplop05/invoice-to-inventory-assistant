@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 import re
 import unicodedata
+from typing import Literal
 
 from invoice_app.document_reader import DocumentReadError, InvoiceReading, read_invoice
 from invoice_app.invoice_models import EvidenceField, InvoiceProposal
@@ -24,6 +26,21 @@ DATE_PATTERN = re.compile(
     r"\d{1,2}[-/]\d{1,2}[-/]\d{4}|"
     r"\d{1,2}[- ]+[A-Za-z]{3,9}[- ]+\d{4})\b"
 )
+ROW_NUMBERS = re.compile(
+    r"(?<!\S)(\d+(?:\.\d+)?)\s+(\d+(?:\.\d+)?)\s+(\d+(?:\.\d+)?)\s*$"
+)
+TOTAL_LABEL = re.compile(r"^(subtotal|tax|vat|(?:grand\s+)?total)\b", re.IGNORECASE)
+PRINTED_TOTAL = re.compile(
+    r"^(subtotal|tax|vat|(?:grand\s+)?total)(?:\s*\(\d+(?:\.\d+)?%\))?"
+    r"\s*:?\s*(?:JOD\s+)?(\d+(?:\.\d+)?)(?:\s+JOD)?\s*$", re.IGNORECASE
+)
+
+
+@dataclass(frozen=True)
+class SourceRow:
+    page: int
+    line: int
+    text: str
 
 
 def _words(value: str | None) -> str:
@@ -33,7 +50,7 @@ def _words(value: str | None) -> str:
 
 def _exact_code_in(value: str, text: str) -> bool:
     return re.search(
-        rf"(?<![A-Za-z0-9]){re.escape(value)}(?![A-Za-z0-9])",
+        rf"(?<![\w./-]){re.escape(value)}(?![\w./-])",
         text,
         flags=re.IGNORECASE,
     ) is not None
@@ -46,45 +63,124 @@ def _page_text(field: EvidenceField, reading: InvoiceReading) -> str | None:
     return reading.pages[page - 1].text
 
 
-def _match_row(text: str, product_name: str) -> str | None:
-    target = _words(product_name)
-    if not target:
-        return None
-    for line in text.splitlines():
-        if target in _words(line):
-            return line
-    return None
+def _row_numbers_match(
+    row: str, quantity: str | None, cost: str | None,
+) -> Literal["confirmed", "mismatch", "unsupported"]:
+    """Support only quantity, unit cost, line amount in that order."""
 
-
-def _row_numbers_match(row: str, quantity: str | None, cost: str | None) -> bool:
-    trailing_numbers = re.search(
-        r"(?<!\S)(\d+(?:\.\d+)?)\s+(\d+(?:\.\d+)?)\s+\d+(?:\.\d+)?\s*$",
-        row,
-    )
+    trailing_numbers = ROW_NUMBERS.search(row)
     if trailing_numbers is None:
-        return True  # Other invoice layouts may not end with three numeric columns.
+        return "unsupported"
     try:
-        return Decimal(trailing_numbers[1]) == Decimal(quantity or "") and Decimal(
-            trailing_numbers[2]
-        ) == Decimal(cost or "")
-    except InvalidOperation:
-        return True  # The field validator handles malformed decimal values.
+        printed_quantity, printed_cost, printed_amount = map(Decimal, trailing_numbers.groups())
+        proposed_quantity, proposed_cost = Decimal(quantity or ""), Decimal(cost or "")
+        if not proposed_quantity.is_finite() or not proposed_cost.is_finite():
+            return "unsupported"
+        if (printed_quantity != proposed_quantity or printed_cost != proposed_cost
+                or abs(printed_quantity * printed_cost - printed_amount) > Decimal("0.01")):
+            return "mismatch"
+        return "confirmed"
+    except (InvalidOperation, ValueError):
+        return "unsupported"
 
 
 def _row_description(row: str, supplier_sku: str, barcode: str) -> str | None:
     """Isolate a conventional line description between its code and amounts."""
 
-    trailing_numbers = re.search(
-        r"(?<!\S)\d+(?:\.\d+)?\s+\d+(?:\.\d+)?\s+\d+(?:\.\d+)?\s*$",
-        row,
-    )
+    trailing_numbers = ROW_NUMBERS.search(row)
     if trailing_numbers is None:
         return None
     description = row[:trailing_numbers.start()].strip()
     for code in (supplier_sku, barcode):
         if code and re.match(rf"^{re.escape(code)}\s+", description, re.IGNORECASE):
-            return re.sub(rf"^{re.escape(code)}\s+", "", description, count=1, flags=re.IGNORECASE)
+            description = re.sub(rf"^{re.escape(code)}\s+", "", description, count=1, flags=re.IGNORECASE)
     return re.sub(r"^[-–—]\s+", "", description, count=1)
+
+
+def _table_header(text: str) -> bool:
+    return re.fullmatch(
+        r"(?:(?:item code|code barcode|supplier sku|sku|code|barcode) )?"
+        r"(?:description|product description|product name|item description) "
+        r"(?:qty|quantity) (?:unit cost|unit price|unit purchase cost) (?:line total|amount|total)",
+        _words(text),
+    ) is not None
+
+
+def _source_table(reading: InvoiceReading) -> tuple[list[SourceRow], dict[str, Decimal], list[str]]:
+    """Read a bounded, conventional table independently of proposed line count.
+
+    The existing layout starts immediately after Invoice date, optionally with
+    a recognized header. Every nonempty table line must be accounted
+    for; wrapped descriptions, reordered columns and unfamiliar footers block.
+    """
+
+    lines = [SourceRow(page.page_number, number, text.strip())
+             for page in reading.pages for number, text in enumerate(page.text.splitlines(), 1)
+             if text.strip()]
+    start = next((index + 1 for index, row in enumerate(lines)
+                  if "invoice date:" in row.text.casefold()), None)
+    if start is None:
+        start = next((index + 1 for index, row in enumerate(lines) if _table_header(row.text)), None)
+    if start is None:
+        return [], {}, ["source row layout is unsupported: no table boundary was found."]
+    rows: list[SourceRow] = []
+    totals: dict[str, Decimal] = {}
+    issues: list[str] = []
+    ended = False
+    for row in lines[start:]:
+        if _table_header(row.text) and not ended:
+            continue
+        if re.fullmatch(r"Page\s+\d+(?:\s+of\s+\d+)?", row.text, re.IGNORECASE):
+            continue
+        if TOTAL_LABEL.match(row.text):
+            ended = True
+            match = PRINTED_TOTAL.fullmatch(row.text)
+            if match is None:
+                issues.append(f"printed total layout is unsupported on page {row.page}: {row.text}")
+                continue
+            label = match[1].casefold()
+            label = "tax" if label == "vat" else "total" if label.endswith("total") and label != "subtotal" else label
+            if label in totals:
+                issues.append(f"printed {label} is repeated; source totals are unsupported.")
+            totals[label] = Decimal(match[2])
+            continue
+        if not rows and not ended and re.fullmatch(r"Currency:\s*JOD", row.text, re.IGNORECASE):
+            continue
+        if ended:
+            if re.fullmatch(r"Thank you[.!]?", row.text, re.IGNORECASE):
+                continue
+            issues.append(f"source footer/row layout is unsupported on page {row.page}: {row.text}")
+            continue
+        rows.append(row)
+        if ROW_NUMBERS.search(row.text) is None:
+            issues.append(f"source row on page {row.page}, text line {row.line} has an unsupported numeric layout.")
+    if not rows:
+        issues.append("source has no corroboratable item rows.")
+    return rows, totals, issues
+
+
+def _validate_printed_totals(
+    proposal: InvoiceProposal, rows: list[SourceRow], totals: dict[str, Decimal],
+) -> list[str]:
+    issues: list[str] = []
+    for label, printed in totals.items():
+        extracted = getattr(proposal, label)
+        if extracted is not None and extracted.value:
+            try:
+                value = Decimal(extracted.value)
+                if not value.is_finite() or abs(value - printed) > Decimal("0.01"):
+                    issues.append(f"extracted {label} disagrees with the printed {label}.")
+            except InvalidOperation:
+                issues.append(f"extracted {label} is unsupported.")
+    numbers = [ROW_NUMBERS.search(row.text) for row in rows]
+    if not rows or any(match is None for match in numbers):
+        return issues  # Unsupported rows already block; do not guess their amounts.
+    line_sum = sum((Decimal(match[3]) for match in numbers), Decimal("0"))
+    if "subtotal" in totals and abs(line_sum - totals["subtotal"]) > Decimal("0.01"):
+        issues.append("source row amounts do not match the printed subtotal.")
+    if "total" in totals and abs(line_sum + totals.get("tax", Decimal("0")) - totals["total"]) > Decimal("0.01"):
+        issues.append("source row amounts plus printed tax do not match the printed total.")
+    return issues
 
 
 def _printed_date(text: str) -> tuple[date | None, str | None]:
@@ -95,10 +191,12 @@ def _printed_date(text: str) -> tuple[date | None, str | None]:
     if header_line is None:
         return None, "invoice date label was not found in source text."
     date_part = re.split(r"invoice date:\s*", header_line, maxsplit=1, flags=re.IGNORECASE)[-1]
-    match = DATE_PATTERN.search(date_part)
-    if match is None:
+    matches = list(DATE_PATTERN.finditer(date_part))
+    if not matches:
         return None, "invoice date could not be read from source text."
-    raw = match.group(0)
+    if len(matches) != 1:
+        return None, "invoice date has more than one printed value."
+    raw = matches[0].group(0)
     try:
         if re.fullmatch(r"\d{4}[-/]\d{1,2}[-/]\d{1,2}", raw):
             year, month, day = (int(part) for part in re.split(r"[-/]", raw))
@@ -125,6 +223,13 @@ def validate_source_reading(
 ) -> list[str]:
     """Return issues for values that the source text cannot independently support."""
 
+    issues = _validate_reading(proposal, reading)
+    if second_reading is not None:
+        issues.extend(f"second OCR reading: {issue}" for issue in _validate_reading(proposal, second_reading))
+    return issues
+
+
+def _validate_reading(proposal: InvoiceProposal, reading: InvoiceReading) -> list[str]:
     issues: list[str] = []
     if reading.unreadable_pages:
         issues.append(f"source pages {reading.unreadable_pages} have no readable text.")
@@ -137,17 +242,10 @@ def validate_source_reading(
         if not value:
             continue
         source = _page_text(field, reading)
-        alternate = _page_text(field, second_reading) if second_reading else None
         if source is None:
             issues.append(f"{label} has no source page in the file.")
         elif (_exact_code_in(value, source) if label == "invoice number" else _words(value) in _words(source)) is False:
             issues.append(f"{label} is not confirmed by source text.")
-        if alternate is not None and (
-            _exact_code_in(value, alternate)
-            if label == "invoice number"
-            else _words(value) in _words(alternate)
-        ) is False:
-            issues.append(f"{label} disagrees with the second OCR reading.")
 
     invoice_number = (proposal.invoice_number.value or "").strip()
     if any(character.isspace() for character in invoice_number):
@@ -163,28 +261,36 @@ def validate_source_reading(
         elif printed and proposal.invoice_date.value != printed.isoformat():
             issues.append("invoice date does not agree with the printed date.")
 
+    rows, totals, table_issues = _source_table(reading)
+    issues.extend(table_issues)
+    used_rows: set[SourceRow] = set()
     for item in proposal.items:
         name = (item.product_name.value or "").strip()
-        if not name:
-            continue
-        page_text = _page_text(item.product_name, reading)
-        alternate_text = _page_text(item.product_name, second_reading) if second_reading else None
-        row = _match_row(page_text, name) if page_text is not None else None
-        second_row = _match_row(alternate_text, name) if alternate_text is not None else None
-        if row is None:
-            issues.append(f"line {item.line_number} product name is not confirmed by source text.")
-        elif not _row_numbers_match(row, item.quantity.value, item.unit_purchase_cost.value):
-            issues.append(f"line {item.line_number} quantity or cost disagrees with source row.")
-        if alternate_text is not None and second_row is None:
-            issues.append(f"line {item.line_number} product name disagrees with the second OCR reading.")
-        elif second_row is not None and not _row_numbers_match(
-            second_row, item.quantity.value, item.unit_purchase_cost.value
-        ):
-            issues.append(f"line {item.line_number} quantity or cost disagrees with second OCR reading.")
-
         supplier_sku = (item.supplier_sku.value or "").strip()
         barcode = (item.barcode.value or "").strip()
-        if row is not None:
+        candidates = [row for row in rows if row.page == item.product_name.page and name
+                      and f" {_words(name)} " in f" {_words(row.text)} "]
+        if len(candidates) > 1:
+            candidates = [row for row in candidates
+                          if _row_numbers_match(row.text, item.quantity.value, item.unit_purchase_cost.value) == "confirmed"
+                          and _words(_row_description(row.text, supplier_sku, barcode)) == _words(name)
+                          and all(not code or _exact_code_in(code, row.text) for code in (supplier_sku, barcode))]
+        source_row = candidates[0] if len(candidates) == 1 else None
+        row = source_row.text if source_row else None
+        if source_row is None:
+            issues.append(f"line {item.line_number} product name is not confirmed by one unique source row (missing or ambiguous).")
+        else:
+            if source_row in used_rows:
+                issues.append(f"line {item.line_number} repeats a source row already used by another line.")
+            used_rows.add(source_row)
+            status = _row_numbers_match(row, item.quantity.value, item.unit_purchase_cost.value)
+            if status == "unsupported":
+                issues.append(f"line {item.line_number} source row has an unsupported numeric layout.")
+            elif status == "mismatch":
+                issues.append(f"line {item.line_number} quantity or cost disagrees with source row or printed line amount.")
+            for field in (item.quantity, item.unit_purchase_cost, item.supplier_sku, item.barcode):
+                if field.value and field.page != source_row.page:
+                    issues.append(f"line {item.line_number} field evidence is not on its source row page.")
             description = _row_description(row, supplier_sku, barcode)
             if description is not None and _words(name) != _words(description):
                 issues.append(f"line {item.line_number} product name omits or changes source row text.")
@@ -196,8 +302,6 @@ def validate_source_reading(
                 continue
             if row is not None and not _exact_code_in(value, row):
                 issues.append(f"line {item.line_number} {label} is not on the product row.")
-            if second_row is not None and not _exact_code_in(value, second_row):
-                issues.append(f"line {item.line_number} {label} disagrees with second OCR reading.")
         if supplier_sku and supplier_sku == barcode:
             issues.append(f"line {item.line_number} repeats one code as both SKU and barcode.")
         if re.search(r"(?i)(?:o\d|\do)", supplier_sku):
@@ -207,6 +311,10 @@ def validate_source_reading(
                 f"line {item.line_number} has a 13-digit code classified only as supplier SKU."
             )
 
+    for row in rows:
+        if row not in used_rows:
+            issues.append(f"source row on page {row.page}, text line {row.line} is not covered by exactly one proposed item.")
+    issues.extend(_validate_printed_totals(proposal, rows, totals))
     return issues
 
 

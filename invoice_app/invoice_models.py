@@ -1,5 +1,6 @@
 """Structured invoice data and deterministic checks for the invoice agent."""
 
+from dataclasses import dataclass, field
 from datetime import date
 from decimal import Decimal, InvalidOperation
 from typing import Literal, Mapping
@@ -71,6 +72,38 @@ class InvoiceProposal(AgentModel):
     )
 
 
+@dataclass(frozen=True)
+class InvoiceApproval:
+    """Reviewer input, separate from model proposals and suggested match IDs."""
+
+    approved: bool = False
+    selected_products: Mapping[int, int] = field(default_factory=dict)
+    create_new_line_numbers: tuple[int, ...] = ()
+
+
+def validate_invoice_approval(
+    proposal: InvoiceProposal, approval: InvoiceApproval | None,
+) -> list[str]:
+    """Reject absent approval and malformed or contradictory reviewer choices."""
+
+    if not isinstance(approval, InvoiceApproval) or approval.approved is not True:
+        return ["Explicit reviewer approval is required before posting."]
+    if not isinstance(approval.selected_products, Mapping) or not isinstance(
+        approval.create_new_line_numbers, tuple
+    ):
+        return ["Reviewer product decisions have an unsupported format."]
+    line_numbers = {item.line_number for item in proposal.items}
+    selected = approval.selected_products
+    new_lines = approval.create_new_line_numbers
+    if any(type(number) is not int or number not in line_numbers for number in (*selected, *new_lines)):
+        return ["Reviewer decisions must refer to existing invoice line numbers."]
+    if any(type(product_id) is not int or product_id < 1 for product_id in selected.values()):
+        return ["Selected product IDs must be positive integers."]
+    if len(set(new_lines)) != len(new_lines) or set(new_lines).intersection(selected):
+        return ["Reviewer decisions conflict: a line cannot select a product and create one, or repeat creation."]
+    return []
+
+
 def _is_ean13(value: str) -> bool:
     """Recognize a 13-digit EAN code only when its check digit is valid."""
 
@@ -140,7 +173,10 @@ def _check_optional_evidence(
 
 def _parse_decimal(value: str, label: str, issues: list[str]) -> Decimal | None:
     try:
-        return Decimal(value)
+        parsed = Decimal(value)
+        if not parsed.is_finite():
+            raise ValueError("Non-finite decimal")
+        return parsed
     except (InvalidOperation, TypeError, ValueError):
         issues.append(f"{label} is not a valid decimal value.")
         return None
@@ -239,6 +275,9 @@ def validate_invoice_proposal(
             quantity = _parse_decimal(item.quantity.value or "", f"{prefix} quantity", issues)
             if quantity is not None and quantity <= 0:
                 issues.append(f"{prefix} quantity must be positive.")
+            if quantity is not None and (abs(quantity) >= Decimal("1e15")
+                                         or quantity != quantity.quantize(Decimal("0.001"))):
+                issues.append(f"{prefix} quantity cannot be stored exactly as SQL DECIMAL(18,3).")
 
         cost: Decimal | None = None
         if _field_label_has_value(item.unit_purchase_cost):
@@ -249,6 +288,9 @@ def validate_invoice_proposal(
             )
             if cost is not None and cost < 0:
                 issues.append(f"{prefix} unit purchase cost cannot be negative.")
+            if cost is not None and (abs(cost) >= Decimal("1e14")
+                                     or cost != cost.quantize(Decimal("0.0001"))):
+                issues.append(f"{prefix} unit purchase cost cannot be stored exactly as SQL DECIMAL(18,4).")
         if quantity is not None and quantity > 0 and cost is not None and cost >= 0:
             line_amounts.append(quantity * cost)
 

@@ -4,13 +4,13 @@
 
 The agent extracts invoice fields and uses approved read-only tools. It does not decide whether inventory is posted. A person reviews the draft, resolves catalog matches, and explicitly approves before any inventory update.
 
-The agent can request actions through tools, but it does not get unrestricted SQL access. Python services enforce the inventory rules and carry out database changes.
+The agent has no terminal action tools or SQL access. Python services enforce the inventory rules and carry out database changes after reviewer approval.
 
 ## Agent workflow
 
 1. Read invoice text. Use OCR again with adjusted settings when the first read is incomplete.
 2. Extract supplier, invoice number and date, and each item's description, supplier SKU or barcode, quantity, and unit purchase cost. Keep evidence and page references for extracted values.
-3. Use tools to look up the supplier, search inventory by barcode or supplier SKU, search exact product names, and check whether the invoice is a duplicate.
+3. After extraction, deterministic Python looks up the supplier, matches inventory by barcode or supplier SKU and then exact product name, and checks duplicates. These are not model-selected tools.
 4. Validate the complete invoice, including required fields, positive quantities, nonnegative costs, duplicate status, and any totals printed on the invoice.
 5. Show the proposal, evidence, line matches, validation warnings, and actual tool results in the Invoice Agent Workbench. The reviewer may select an existing catalog item or explicitly request the existing new-product behavior for an unmatched row.
 6. Post only after the reviewer selects “Approve and post invoice.” Python rechecks the source, full proposal, duplicate status, and selected products, then posts all lines in one SQL transaction.
@@ -21,7 +21,7 @@ An invoice is atomic in the MVP: if one required line is uncertain or invalid, d
 
 ## Approved tools
 
-Tools are small Python functions exposed to the agent. They are the only way it can interact with files or inventory.
+Extraction tools are small approved Python functions. Catalog lookup functions below run in deterministic Python during review; they are not registered model tools.
 
 ### Read and lookup tools
 
@@ -32,13 +32,15 @@ Tools are small Python functions exposed to the agent. They are the only way it 
 - `find_product_by_exact_name(name)`: return exact normalized-name matches.
 - `check_duplicate(supplier_id, invoice_number)`: check the invoice history before posting.
 
-### Controlled action tools
+### Backend approval boundary
 
-- `validate_invoice()`: check the already-extracted proposal against deterministic rules and the saved source file. It returns issues and a short-lived `validation_id`, without changing inventory.
-- `post_validated_invoice(validation_id)`: available only for the current passing validation and a session that carries an explicit reviewer approval flag. The Python posting service rechecks the source and duplicate status, applies inventory updates in one transaction, creates only reviewer-approved unmatched products with unique internal SKUs, updates purchase cost, and leaves selling price unchanged.
-- `quarantine_invoice(validation_id)`: available only for the current failed validation. It moves the complete original file to `data/quarantine` and logs the deterministic issues without changing stock.
+Extraction exposes only the invoice-bound OCR retry and deliberately enabled advisory Public-RAG. The lookup functions listed above are called by deterministic Python during review. The unused model-driven terminal action module was removed in Refactor Phase 3; there is one posting policy.
 
-The current workbench extraction path exposes only OCR and read-only lookup tools. It does not offer posting or quarantine tools to the extraction agent. `invoice_app/controlled_agent_tools.py` remains a bounded helper for a separately approved action session; it rejects action calls when the explicit reviewer approval flag is absent. Tool arguments cannot select another file, alter the proposal, or provide SQL.
+The reviewer button passes `InvoiceApproval(approved=True, selected_products=..., create_new_line_numbers=(...))` to `process_extracted_invoice`. Both that workflow and `post_invoice` reject missing or false approval and malformed, unknown, or contradictory line choices. An unmatched row cannot create a product without its line number in the explicit creation tuple. Model `matched_product_id` and `match_type` fields never authorize writes.
+
+Before SQL, posting rechecks the proposal and saved source. Source rows must each corroborate exactly one proposal item, with complete coverage, matching quantities/costs/line amounts, and checked printed totals even if the model omitted totals. Supported conventional rows end with quantity, unit cost, and line amount using dot decimals. Recognized headers, a headerless table immediately after `Invoice date:`, and repeated headers on continuing pages are supported. Reordered/unknown headers, wrapped rows, unfamiliar numeric formats or footers, missing/ambiguous rows, and conflicting OCR readings block posting. This is a deliberately limited layout reader, not a universal supplier parser.
+
+The SQL transaction rechecks processed duplicates, exact supplier SKU/barcode precedence, active selected products, conflicting catalog barcodes, and creation intent. Inactive exact identifiers also block fallback creation. All lines, stock/cost, and supplier mappings with invoice provenance commit together or roll back. Quarantine only writes invoice/issue history and moves the original file; it never writes inventory.
 
 The agent must never receive raw SQL execution, database credentials, or a general-purpose file-system tool. The app services validate tool arguments and enforce permissions.
 

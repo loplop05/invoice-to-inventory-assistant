@@ -9,7 +9,9 @@ from unittest.mock import MagicMock, patch
 from invoice_app import inventory_lookup, invoice_posting as posting
 from invoice_app.database import DatabaseSettings, connect
 from invoice_app.inventory_service import generate_internal_sku
-from tests.helpers import OfflineTestCase, field, proposal
+from invoice_app.invoice_models import InvoiceApproval
+from invoice_app.source_validation import validate_source_file
+from tests.helpers import OfflineTestCase, SOURCE_TEXT, field, proposal, reading
 
 
 class PostingTests(OfflineTestCase):
@@ -18,15 +20,17 @@ class PostingTests(OfflineTestCase):
         self.connection = MagicMock()
         self.cursor = self.connection.cursor.return_value
         self.cursor.rowcount = 1
-        self.cursor.fetchone.side_effect = [(2,), None, (10,)]
+        self.cursor.fetchone.side_effect = [(2,), None, (10,), (5, None), (5, None)]
         self.cursor.fetchall.return_value = [(5, "EXISTING-5")]
         self.connect = self.enterContext(patch("invoice_app.invoice_posting.connect", return_value=self.connection))
         self.source_check = self.enterContext(patch("invoice_app.invoice_posting.validate_source_file", return_value=[]))
 
     def post(self, draft=None, **choices):
+        if "create_new_line_numbers" in choices:
+            choices["create_new_line_numbers"] = tuple(choices["create_new_line_numbers"])
         return posting.post_invoice(
             draft or proposal(), original_file_name="fictional.pdf",
-            stored_file_path="fictional.pdf", **choices,
+            stored_file_path="fictional.pdf", approval=InvoiceApproval(approved=True, **choices),
         )
 
     def statements(self):
@@ -81,6 +85,71 @@ class PostingTests(OfflineTestCase):
         self.connection.rollback.assert_not_called()
         self.connection.close.assert_called_once()
 
+    def test_missing_or_false_approval_blocks_before_source_or_sql(self):
+        for approval in (None, InvoiceApproval(), InvoiceApproval(approved=1)):
+            with self.subTest(approval=approval), self.assertRaisesRegex(posting.InvoicePostingError, "approval"):
+                posting.post_invoice(proposal(), original_file_name="fictional.pdf",
+                                     stored_file_path="fictional.pdf", approval=approval)
+        self.source_check.assert_not_called()
+        self.connect.assert_not_called()
+
+    def test_conflicting_unknown_or_malformed_reviewer_decisions_block_before_sql(self):
+        for choices in (
+            {"selected_products": {1: 5}, "create_new_line_numbers": (1,)},
+            {"selected_products": {2: 5}}, {"selected_products": {1: True}},
+            {"create_new_line_numbers": (1, 1)}, {"create_new_line_numbers": (True,)},
+        ):
+            with self.subTest(choices=choices), self.assertRaises(posting.InvoicePostingError):
+                self.post(**choices)
+        self.source_check.assert_not_called()
+        self.connect.assert_not_called()
+
+    def test_model_match_id_does_not_authorize_implicit_product_creation(self):
+        draft = proposal()
+        draft.items[0].matched_product_id = "5"
+        draft.items[0].match_type = "exact_name"
+        self.cursor.fetchall.return_value = []
+        with self.assertRaisesRegex(posting.InvoicePostingError, "approve creating"):
+            self.post(draft)
+        self.assertFalse(any("INSERT INTO dbo.Products" in args[0] or "SET QuantityOnHand" in args[0]
+                             for args in self.statements()))
+        self.connection.commit.assert_not_called()
+        self.connection.rollback.assert_called_once()
+
+    def test_actual_source_gate_blocks_incomplete_or_unsupported_rows_before_sql(self):
+        self.source_check.side_effect = validate_source_file
+        for text in (
+            SOURCE_TEXT.replace("Subtotal", "INK-2 Black Ink 2 1.00 2.00\nSubtotal"),
+            SOURCE_TEXT.replace("3 0.10 0.30", "3 0,10 0,30"),
+            SOURCE_TEXT.replace("PEN-1 Blue Pen 3 0.10 0.30", ""),
+        ):
+            with self.subTest(text=text), patch(
+                "invoice_app.source_validation.read_invoice", return_value=reading(text),
+            ), self.assertRaises(posting.InvoicePostingError):
+                self.post()
+        self.connect.assert_not_called()
+
+    def test_explicit_creation_posts_with_unique_sku_and_provenance(self):
+        self.cursor.fetchall.return_value = []
+        self.cursor.fetchone.side_effect = [(2,), None, (10,), (12,)]
+        with patch("invoice_app.invoice_posting.generate_internal_sku", return_value="NEW-000001") as sku:
+            result = self.post(create_new_line_numbers=(1,))
+        sku.assert_called_once_with(self.connection)
+        self.assertEqual(result.created_internal_skus, ("NEW-000001",))
+        self.assertTrue(any("SourceInvoiceId" in args[0] and args[1:5] == (2, 12, "PEN-1", 10)
+                            for args in self.statements()))
+        self.connection.commit.assert_called_once()
+
+    def test_identifier_conflict_rolls_back_at_final_boundary(self):
+        draft = proposal()
+        draft.items[0].barcode = field("4006381333931")
+        self.cursor.fetchall.side_effect = [[(5, "A")], [(6, "B")]]
+        with self.assertRaisesRegex(posting.InvoicePostingError, "conflicting supplier SKU/barcode"):
+            self.post(draft, selected_products={1: 5})
+        self.assertFalse(any("SET QuantityOnHand" in args[0] for args in self.statements()))
+        self.connection.rollback.assert_called_once()
+        self.connection.commit.assert_not_called()
+
     def test_later_line_failure_rolls_back_including_earlier_mapping(self):
         draft = proposal()
         draft.items.append(draft.items[0].model_copy(deep=True, update={"line_number": 2}))
@@ -127,6 +196,7 @@ class MatchingTests(OfflineTestCase):
         self.connection = MagicMock()
         self.cursor = self.connection.cursor.return_value
         self.cursor.rowcount = 1
+        self.cursor.fetchone.return_value = (8, None)
 
     def resolve(self, item=None, **choices):
         return posting._resolve_product(
@@ -165,13 +235,12 @@ class MatchingTests(OfflineTestCase):
         with self.assertRaisesRegex(posting.InvoicePostingError, "more than one exact"):
             self.resolve()
 
-    def test_explicit_new_product_choice_and_legacy_default(self):
-        # Preserve the service's current None default; the workbench passes an
-        # explicit list. Changing this contract belongs to a later decision.
+    def test_only_explicit_new_product_choice_allows_creation(self):
         self.cursor.fetchall.return_value = []
-        with self.assertRaisesRegex(posting.InvoicePostingError, "approve creating"):
-            self.resolve(create_new=False)
-        for choice in (True, None):
+        for choice in (False, None, 1):
+            with self.subTest(choice=choice), self.assertRaisesRegex(posting.InvoicePostingError, "approve creating"):
+                self.resolve(create_new=choice)
+        for choice in (True,):
             with self.subTest(choice=choice), patch(
                 "invoice_app.invoice_posting.generate_internal_sku", return_value="NEW-000001",
             ):
@@ -181,6 +250,28 @@ class MatchingTests(OfflineTestCase):
                 self.assertIn("INSERT INTO dbo.Products", sql)
                 self.assertNotIn("SellingPrice", sql)
                 self.assertEqual(parameters, ["NEW-000001", "Blue Pen", None])
+
+    def test_automatic_name_match_cannot_ignore_conflicting_barcode(self):
+        item = proposal().items[0]
+        item.barcode = field("4006381333931")
+        self.cursor.fetchall.side_effect = [[], [], [(8, "A", "Blue Pen")]]
+        self.cursor.fetchone.return_value = (8, "another-barcode")
+        with self.assertRaisesRegex(posting.InvoicePostingError, "different barcode"):
+            self.resolve(item)
+
+    def test_automatic_match_does_not_add_a_new_barcode_write(self):
+        item = proposal().items[0]
+        item.barcode = field("4006381333931")
+        self.cursor.fetchall.side_effect = [[(8, "A")], []]
+        self.assertEqual(self.resolve(item), (8, None))
+        self.assertFalse(any("UPDATE" in call.args[0] for call in self.cursor.execute.call_args_list))
+
+    def test_inactive_exact_identifier_cannot_fall_back_or_create(self):
+        self.cursor.fetchall.return_value = [(5, "A")]
+        self.cursor.fetchone.return_value = None
+        with self.assertRaisesRegex(posting.InvoicePostingError, "no longer active"):
+            self.resolve()
+        self.assertEqual(self.cursor.fetchall.call_count, 1)
 
     def test_new_product_cannot_replace_existing_identifier_or_name(self):
         for rows in ([[(5, "A")]], [[], [(8, "A", "Blue Pen")]]):

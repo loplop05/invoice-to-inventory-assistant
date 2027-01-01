@@ -5,12 +5,15 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal
-from typing import Any, Mapping, Sequence
+from typing import Any
 
 from invoice_app.database import DatabaseSettings, connect
 from invoice_app.inventory_lookup import normalize_product_name
 from invoice_app.inventory_service import generate_internal_sku
-from invoice_app.invoice_models import InvoiceLineProposal, InvoiceProposal, validate_invoice_proposal
+from invoice_app.invoice_models import (
+    InvoiceApproval, InvoiceLineProposal, InvoiceProposal,
+    validate_invoice_approval, validate_invoice_proposal,
+)
 from invoice_app.source_validation import validate_source_file
 
 
@@ -35,11 +38,16 @@ def post_invoice(
     original_file_name: str,
     stored_file_path: str,
     settings: DatabaseSettings | None = None,
-    selected_products: Mapping[int, int] | None = None,
-    create_new_line_numbers: Sequence[int] | None = None,
+    approval: InvoiceApproval | None = None,
 ) -> PostingResult:
     """Post a complete valid invoice, or roll back every database change."""
 
+    approval_issues = validate_invoice_approval(proposal, approval)
+    if approval_issues:
+        raise InvoicePostingError("; ".join(approval_issues))
+    # Snapshot reviewer choices before reading the source or opening SQL.
+    selected_products = dict(approval.selected_products)
+    create_new_lines = set(approval.create_new_line_numbers)
     validation_issues = validate_invoice_proposal(proposal)
     validation_issues.extend(validate_source_file(proposal, stored_file_path))
     if validation_issues:
@@ -87,10 +95,6 @@ def post_invoice(
         )
 
         created_skus: list[str] = []
-        selected_products = selected_products or {}
-        create_new_lines = (
-            None if create_new_line_numbers is None else set(create_new_line_numbers)
-        )
         for item in proposal.items:
             quantity = _required_decimal(item.quantity.value, "quantity")
             unit_cost = _required_decimal(item.unit_purchase_cost.value, "unit purchase cost")
@@ -100,11 +104,7 @@ def post_invoice(
                 supplier_id=supplier_id,
                 item=item,
                 selected_product_id=selected_products.get(item.line_number),
-                create_new=(
-                    None
-                    if create_new_lines is None
-                    else item.line_number in create_new_lines
-                ),
+                create_new=item.line_number in create_new_lines,
             )
             if created_sku is not None:
                 created_skus.append(created_sku)
@@ -264,8 +264,10 @@ def _resolve_product(
     supplier_id: int,
     item: InvoiceLineProposal,
     selected_product_id: int | None = None,
-    create_new: bool | None = None,
+    create_new: bool = False,
 ) -> tuple[int, str | None]:
+    if selected_product_id is not None and create_new is True:
+        raise InvoicePostingError(f"Line {item.line_number} has conflicting reviewer decisions.")
     supplier_sku = _optional_text(item.supplier_sku.value)
     barcode = _optional_text(item.barcode.value)
     product_name = _required_text(item.product_name.value)
@@ -291,21 +293,16 @@ def _resolve_product(
             raise InvoicePostingError(
                 f"Line {item.line_number} selection conflicts with its exact supplier SKU or barcode match."
             )
-        selected = _find_active_product(cursor, selected_product_id)
-        if selected is None:
-            raise InvoicePostingError(
-                f"The selected catalog product for line {item.line_number} is no longer active."
-            )
         if barcode is not None:
             _set_barcode_if_empty(cursor, selected_product_id, barcode, item.line_number)
-        return selected_product_id, None
+        return _use_existing_product(cursor, selected_product_id, barcode, item.line_number)
 
     if identifier_ids:
         if create_new:
             raise InvoicePostingError(
                 f"Line {item.line_number} already has an exact supplier SKU or barcode match."
             )
-        return int(next(iter(identifier_ids))), None
+        return _use_existing_product(cursor, int(next(iter(identifier_ids))), barcode, item.line_number)
 
     name_matches = _find_by_exact_name(cursor, product_name)
     if len(name_matches) > 1:
@@ -317,9 +314,9 @@ def _resolve_product(
             raise InvoicePostingError(
                 f"Line {item.line_number} already has an exact product-name match."
             )
-        return int(name_matches[0][0]), None
+        return _use_existing_product(cursor, int(name_matches[0][0]), barcode, item.line_number)
 
-    if create_new is False:
+    if create_new is not True:
         raise InvoicePostingError(
             f"Line {item.line_number} has no catalog match. Select a product or approve creating a new product."
         )
@@ -336,6 +333,21 @@ def _resolve_product(
     )
     product_id = int(cursor.fetchone()[0])
     return product_id, internal_sku
+
+
+def _use_existing_product(
+    cursor: Any, product_id: int, barcode: str | None, line_number: int,
+) -> tuple[int, None]:
+    product = _find_active_product(cursor, product_id)
+    if product is None:
+        raise InvoicePostingError(
+            f"The selected catalog product for line {line_number} is no longer active."
+        )
+    if barcode is not None and product[1] and product[1] != barcode:
+        raise InvoicePostingError(
+            f"The catalog product for line {line_number} already has a different barcode."
+        )
+    return product_id, None
 
 
 def _find_active_product(cursor: Any, product_id: int) -> tuple[Any, ...] | None:
@@ -382,7 +394,7 @@ def _find_by_supplier_sku(cursor: Any, supplier_id: int, supplier_sku: str) -> l
         "FROM dbo.SupplierProductCodes AS spc WITH (UPDLOCK, HOLDLOCK) "
         "JOIN dbo.Products AS p WITH (UPDLOCK, HOLDLOCK) "
         "ON p.ProductId = spc.ProductId "
-        "WHERE p.IsActive = 1 AND spc.SupplierId = ? AND spc.SupplierSKU = ?",
+        "WHERE spc.SupplierId = ? AND spc.SupplierSKU = ?",
         supplier_id,
         supplier_sku,
     )
@@ -392,7 +404,7 @@ def _find_by_supplier_sku(cursor: Any, supplier_id: int, supplier_sku: str) -> l
 def _find_by_barcode(cursor: Any, barcode: str) -> list[tuple[Any, ...]]:
     cursor.execute(
         "SELECT ProductId, InternalSKU FROM dbo.Products WITH (UPDLOCK, HOLDLOCK) "
-        "WHERE IsActive = 1 AND Barcode = ?",
+        "WHERE Barcode = ?",
         barcode,
     )
     return list(cursor.fetchall())

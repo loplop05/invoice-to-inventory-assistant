@@ -170,3 +170,96 @@ prior Tesseract/PATH limitation was not rechecked or repaired in this phase.
 **Phase 3 can begin.** There are no remaining Phase 2 blockers; Phase 3 has not
 started. A live success is not claimed. No commit, push, merge, deployment, or
 publication was performed in this phase.
+
+## Phase 3 - complete (2027-01-01)
+
+Starting commit: `01abf4f9a20faa7cee7e71d7d2f86ae403658bb1`; initial working tree
+clean. Phases 1 and 2 were confirmed complete from this record and the current
+interfaces. Inspection was limited to the requested backend/UI boundaries,
+applicable SQL constraints, their callers/tests, and continuation documentation.
+No repository audit, schema redesign, or next-phase work was performed.
+
+### Backend authority and source checks
+
+- `invoice_models.py` defines one `InvoiceApproval` dataclass outside the model
+  output schema: `approved=False`, reviewer `selected_products`, and an empty
+  `create_new_line_numbers` tuple. Workflow and posting both require literal
+  `True` approval. Invalid IDs, unknown lines, repeated creation choices, and
+  selection/creation conflicts block. Missing approval causes no file movement,
+  posting, quarantine, or history write. Non-finite decimals and quantities/costs
+  that SQL would round or cannot store exactly are rejected before connection.
+- `invoice_workflow.py` accepts that contract; `app.py` constructs it only in
+  the reviewer approval handler, preserving mapping and duplicate-recording UI
+  calls. `invoice_posting.py` snapshots the choices and revalidates the complete
+  proposal and saved source before SQL. Model match IDs/types are ignored as
+  authorization. Missing unmatched-line intent blocks creation, including the
+  former `None` default. Reviewer selection and explicit creation cannot override
+  exact identifiers or conflicting SKU/barcode matches.
+- Transaction-scoped duplicate/catalog checks and locks remain. Automatic and
+  selected matches are rechecked for active status and conflicting catalog
+  barcodes; inactive exact identifiers block fallback. The existing optional
+  barcode assignment for an explicit reviewer selection is retained; automatic
+  matching gains no new barcode write. Stock, purchase cost, invoice/lines, new
+  products, and supplier mapping provenance remain one transaction. Selling price,
+  internal SKU uniqueness checks, and the processed-only duplicate guard remain.
+- `source_validation.py` distinguishes `confirmed`, `mismatch`, and `unsupported`
+  numeric rows. It independently enumerates source rows, requires one-to-one
+  corroboration and complete coverage across pages, verifies printed line amounts
+  and totals even when omitted by the model, and applies the full checks to both
+  OCR readings, including dates/totals/coverage. Evidence pages must agree with
+  the item row. Existing ambiguous date/code/price protections remain; whole-code
+  boundaries now reject truncated invoice identifiers, and multiple printed dates
+  on the date label block rather than selecting the first.
+- Supported source layout is deliberately bounded: inline description/codes then
+  quantity, unit cost, line amount, using dot decimals; recognized column headers
+  or the existing headerless table immediately after `Invoice date:`; optional
+  `Currency: JOD`, continuing-page headers/page labels, and conventional
+  subtotal/tax/VAT/total labels. Identical ambiguous rows, wrapped descriptions,
+  unfamiliar numeric formats, reordered headers, and unknown footer/row text
+  block rather than being inferred. New supplier layouts require explicit support;
+  this phase does not claim universal invoice parsing or new OCR accuracy.
+
+### Removed code and protected paths
+
+Targeted symbol searches found no caller of `InvoiceActionSession` or
+`run_controlled_actions` outside their own module, and no declared external
+consumer in the inspected project interfaces. Deleted the obsolete 245-line
+`invoice_app/controlled_agent_tools.py`, including its model-selected terminal
+actions, validation-token path, fallback action loop, and private-helper imports.
+The adapter's private helpers remain because extraction still uses them. Removed
+the implicit-creation default and superseded source first-row/boolean-pass helper.
+No alternate posting policy or new dependencies were added.
+
+`invoice_quarantine.py` required no production change; focused service checks
+verify that its issued statements touch invoice/issue history, never products,
+lines, or mappings. SQL schema/migrations were inspected and preserved: unique
+internal SKU and non-null barcode, supplier/SKU uniqueness and provenance FK,
+per-invoice line uniqueness, decimal/check constraints, and the filtered unique
+processed-invoice index. Samples, data, credentials, migrations, and evaluation
+history were not modified. `AI_AGENT_SCOPE.md` now describes the actual boundary.
+
+### Actual offline verification and remaining limits
+
+All commands used the existing ignored pinned environment through RTK:
+
+| Check | Observed result |
+| --- | --- |
+| `python -m unittest tests.test_validation tests.test_posting tests.test_approval_workflow -v` | Initial focused run: **51 passed**, no failures. |
+| `python -m unittest tests.test_posting tests.test_validation.SourceValidationTests.test_supported_multipage_table_requires_coverage_on_every_page -v` | **26 passed** after adding three focused cases and retaining the prior automatic barcode-write behavior. This repeats affected posting checks, not the full suite. |
+| Final identifier/date review | Two existing source test methods rerun with added truncated-identifier and multiple-date subcases: **2 passed** after the corresponding safety fix. |
+| Distinct checks across these runs | **54 passed**: 23 field/source, 25 posting/matching/connection, 6 workflow/quarantine/interface checks. |
+| Regression boundaries | Missing/false approval, implicit creation, model IDs, malformed/conflicting choices, identifier precedence/conflicts, inactive matches, missing/reused/ambiguous/uncovered source rows, unsupported numbers/headers/footers, line/totals mismatch, second OCR disagreement, multi-page coverage, duplicate skip before stock, failure/rollback calls, SKU collision bounds, mapping provenance, unchanged selling price, quarantine success/failure, actual reviewer handlers with fakes. |
+| Syntax and scoped diff review | All 8 changed Python files parsed; whitespace check passed. Changed paths are limited to the requested runtime boundaries, focused tests, and documentation. |
+
+The offline guards prohibit network/model clients, real SQL connections, document
+opening, and OCR subprocesses. Reader/SQL/UI/filesystem operations were injected
+fakes; no paid API, live SQL, real inventory files, live Streamlit action, full
+suite, or OCR evaluation was run. Mock rollback/locking assertions do **not** prove
+SQL Server concurrency, constraint enforcement, or actual rollback. Those require
+an authorized isolated integration run. The current workbench is interface-checked,
+not newly live-verified; historical extraction scores remain historical.
+
+No remaining Phase 3 implementation blocker is known. **Phase 4 is ready to begin
+when requested and has not started.** Live SQL/OCR/API/workbench verification and
+support for additional supplier layouts remain separately pending. No commit,
+push, merge, deployment, publication, or destructive operation was performed.

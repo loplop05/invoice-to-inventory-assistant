@@ -4,13 +4,13 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Mapping, Sequence
+from typing import Sequence
 from uuid import uuid4
 
 from invoice_app.database import DatabaseSettings
 from invoice_app.agent_run_history import AgentRunHistoryError, record_agent_run
 from invoice_app.invoice_agent import AgentRun
-from invoice_app.invoice_models import InvoiceProposal
+from invoice_app.invoice_models import InvoiceApproval, InvoiceProposal, validate_invoice_approval
 from invoice_app.invoice_posting import (
     PostingResult,
     post_invoice,
@@ -51,11 +51,14 @@ def process_extracted_invoice(
     agent_run: AgentRun,
     settings: DatabaseSettings | None = None,
     record_run: bool = True,
-    selected_products: Mapping[int, int] | None = None,
-    create_new_line_numbers: Sequence[int] | None = None,
+    approval: InvoiceApproval | None = None,
 ) -> WorkflowResult:
     """Post an approved, valid extraction or quarantine the complete invoice."""
 
+    approval_issues = validate_invoice_approval(agent_run.proposal, approval)
+    if approval_issues:
+        # An unapproved draft stays in the inbox, without even a quarantine write.
+        raise InvoiceWorkflowError("; ".join(approval_issues))
     source_file = _safe_inbox_file(source_path)
     issues = tuple(str(issue) for issue in agent_run.validation_issues)
     if issues:
@@ -75,8 +78,7 @@ def process_extracted_invoice(
             original_file_name=original_file_name,
             stored_file_path=str(processed_file),
             settings=settings,
-            selected_products=selected_products,
-            create_new_line_numbers=create_new_line_numbers,
+            approval=approval,
         )
     except Exception as error:
         _restore_to_inbox(processed_file, source_file)

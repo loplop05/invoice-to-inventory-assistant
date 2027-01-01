@@ -42,9 +42,21 @@ Use this as the single progress list. Finish one unchecked item at a time and up
 - [x] Preserve strict raw/normalized proposals and existing approval/posting policy. Remove the superseded SQL model-tool factory, duplicate factories/wrappers/imports, and extra harness-level retry after targeted reference searches.
 - [x] Separate known-answer correctness, source eligibility, observed catalog readiness, and unobserved posting in evaluation. Write new run artifacts; preserve historical reports/known answers. Rescoring makes no new OCR/API/SQL calls.
 - [x] Run the authorized focused fake-client checks once: all 41 passed, no reruns. No live API/RAG/SQL/UI checks or ten-invoice OCR evaluation were run. See `REFACTOR_PROGRESS.md` for exact verification and limits.
-- [x] Record Phase 2 completion and Phase 3 readiness. Phase 3 can begin but has not started. Earlier checklist entries describing model-driven routine SQL tools are historical and superseded by this phase.
+- [x] Record Phase 2 completion and Phase 3 readiness at that milestone. Phase 3 is now complete below. Earlier checklist entries describing model-driven routine SQL tools are historical and superseded by these refactor milestones.
+
+### Refactor Phase 3 deterministic approval and posting (2027-01-01)
+
+- [x] Confirm Phases 1 and 2 are complete, read current boundary code, and keep inspection scoped; starting commit `01abf4f`, clean working tree.
+- [x] Require one backend `InvoiceApproval` contract in workflow and posting. Missing/false approval blocks before files or SQL; reject malformed/conflicting reviewer decisions. Require explicit per-line intent for unmatched-product creation; never use model match IDs as write authority.
+- [x] Retain transaction-scoped duplicate/catalog rechecks, exact identifier precedence, selected-product revalidation, all-or-nothing posting, unique internal SKUs, mapping provenance, Decimal quantities/costs, and unchanged selling price. Block conflicting or inactive identifiers and values SQL would round.
+- [x] Distinguish confirmed, mismatch, and unsupported source rows; enforce one-to-one corroboration and complete multi-page coverage, printed line amounts/totals, and complete second-OCR checks. Unknown numeric layouts, headers, wrapped rows, or footers block rather than being guessed.
+- [x] Remove the unused 245-line `controlled_agent_tools.py` and its private-helper imports after targeted reference searches. Migrate the actual workbench approval call and update `AI_AGENT_SCOPE.md`; retain a single posting policy.
+- [x] Run authorized focused offline regressions: initial 51 passed; affected follow-up 26 passed after three new cases and barcode-write preservation, giving **54 distinct checks passed**. Final identifier/date fixes passed two existing source methods with added subcases. Include actual reviewer mapping/approval handlers with fakes, actual source-gate composition, quarantine-only writes, duplicate/rollback calls, and no inventory writes on quarantine. No full suite, OCR evaluation, paid API, live SQL, real inventory files, or live UI used.
+- [x] Record Phase 3 completion, supported-layout limits, and remaining live-verification limits in handoff/progress. No known Phase 3 implementation blocker remains. Phase 4 is ready when requested and has not started; this session stops here.
 
 ### 1. Prepare the development environment
+
+<!-- Refactor milestones above take precedence over historical implementation notes below. -->
 
 - [x] Install or verify Python and the project dependencies on the development computer. Verified Python 3.11.9, Streamlit 1.68.0, and PyMuPDF 2.2; the global environment has an unrelated `rag`/`pypdf` version warning from `pip check`.
 - [x] Install or verify Tesseract and English language data. Verified Tesseract 5.5.3.20260724 on PATH with `eng` and `osd` language data available.
@@ -77,7 +89,7 @@ Use this as the single progress list. Finish one unchecked item at a time and up
 - [x] Update quantity and purchase cost only; never update selling price. The posting `UPDATE` changes only `QuantityOnHand` and `PurchaseCost`.
 - [x] Save learned supplier SKU mappings only after a successful validated post, with source invoice provenance. The posting transaction writes `SourceInvoiceId`, and rollback removes the mapping if any later line fails.
 - [x] Expose supplier/product/duplicate lookups as narrow read-only agent tools. `invoice_app/agent_tools.py` gives the model only parameterized application functions; it receives no raw SQL or database credentials.
-- [x] Expose deterministic validation, posting, and quarantine as direct controlled agent tools. `invoice_app/controlled_agent_tools.py` binds them to the saved proposal/file, requires a current validation ID, blocks posting when validation fails, and uses the existing workflow for atomic posting or whole-invoice quarantine. The Streamlit app offers the tools in a bounded action call after extraction and falls back to the deterministic workflow if that call does not finish. Local mocked action checks and a no-upload Streamlit page load passed; real SQL posting remains unverified.
+- [x] Historical milestone: expose deterministic validation, posting, and quarantine as controlled agent tools. Local mocked action checks and a no-upload Streamlit page load passed at that time. Phase 3 removed the unused `controlled_agent_tools.py` path; the reviewer now passes explicit approval directly to the deterministic workflow/posting boundary.
 
 ### 5. Add the cloud AI agent
 
@@ -114,5 +126,7 @@ Use this as the single progress list. Finish one unchecked item at a time and up
 - [ ] Run the checks when Ammar asks for live implementation verification. A prior live Streamlit upload using the fictional sample exceeded the extraction tool-call limit and was quarantined; the isolated database was removed. Phase 2 now fixes the repeated loop and extraction composition with passing fake-client checks only. No live retry was run; do not mark the live path verified.
 
 ## Current gaps
+
+Phase 3 enforces reviewer approval and explicit new-product intent at the backend boundary and blocks incomplete or unsupported source validation. Supported supplier layouts remain deliberately limited; unfamiliar layouts need explicit support and must stay blocked. The 54 passing offline checks do not establish live SQL concurrency, constraints, rollback, OCR accuracy, API completion, or a live workbench success. These require a separately authorized isolated verification run. Phase 4 has not started. Earlier checked action-tool milestones are historical; that unused alternate path has now been removed.
 
 The workbench keeps the existing upload and extraction flow and requires explicit approval before inventory posting. Catalog search and line choices use SQL results; the posting service rechecks choices and only creates products that the reviewer explicitly requested. The screen displays actual workflow results and committed SQL invoice lines. Draft state and reviewer activity are only stored in the Streamlit session, and there is no durable pending-review status or activity-feed endpoint. The new UI milestone has not been runtime-verified; implementation verification remains a separate unchecked item.

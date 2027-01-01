@@ -4,7 +4,7 @@ from unittest.mock import patch
 
 from pydantic import ValidationError
 
-from invoice_app.document_reader import DocumentReadError
+from invoice_app.document_reader import DocumentReadError, PageReading
 from invoice_app.invoice_models import (
     InvoiceProposal, normalize_invoice_codes, validate_invoice_proposal,
 )
@@ -34,6 +34,11 @@ class StructuredValidationTests(OfflineTestCase):
             ("invoice_date", "value", "04/11/2026", "ISO format"),
             ("quantity", "value", "0", "quantity must be positive"),
             ("quantity", "value", "three", "not a valid decimal"),
+            ("quantity", "value", "NaN", "not a valid decimal"),
+            ("unit_purchase_cost", "value", "Infinity", "not a valid decimal"),
+            ("quantity", "value", "1.2345", "stored exactly"),
+            ("quantity", "value", "1000000000000000", "stored exactly"),
+            ("unit_purchase_cost", "value", "0.00001", "stored exactly"),
             ("unit_purchase_cost", "value", "-0.01", "cannot be negative"),
             ("quantity", "confidence", 1.1, "confidence outside"),
         ]
@@ -90,6 +95,7 @@ class SourceValidationTests(OfflineTestCase):
     def test_ambiguous_and_conflicting_printed_dates(self):
         for printed, expected in [
             ("05/11/2026", "ambiguous"), ("2026/11/05", "does not agree"),
+            ("2026/11/04 or 2026/11/05", "more than one printed value"),
         ]:
             with self.subTest(printed=printed):
                 source = reading(SOURCE_TEXT.replace("2026/11/04", printed))
@@ -113,6 +119,7 @@ class SourceValidationTests(OfflineTestCase):
     def test_uncertain_identifiers_placeholders_and_missing_pages(self):
         for name, value, expected in [
             ("invoice_number", "INV 42", "uncertain internal space"),
+            ("invoice_number", "42", "not confirmed by source text"),
             ("supplier_sku", "N/A", "blank-code placeholder"),
             ("supplier_sku", "PENO1", "O/0 ambiguity"),
         ]:
@@ -142,3 +149,97 @@ class SourceValidationTests(OfflineTestCase):
     def test_unreadable_source_becomes_a_blocking_issue(self):
         with patch("invoice_app.source_validation.read_invoice", side_effect=DocumentReadError("unreadable")):
             self.assertIn("source could not be read for posting", validate_source_file(proposal(), "fictional.pdf")[0])
+
+    def test_unsupported_numeric_layouts_block_instead_of_silently_passing(self):
+        for row in (
+            "PEN-1 Blue Pen 3 0,10 0,30", "PEN-1 Blue Pen 3 JOD0.10 0.30",
+            "PEN-1 Blue Pen 3 0.10", "PEN-1 Blue Pen three 0.10 0.30",
+            "PEN-1 Blue Pen 3 0.10 0.30 discount 0.00", "PEN-1 Blue Pen 3\n0.10 0.30",
+        ):
+            with self.subTest(row=row):
+                source = reading(SOURCE_TEXT.replace("PEN-1 Blue Pen 3 0.10 0.30", row))
+                self.assertIn("unsupported", "; ".join(validate_source_reading(proposal(), source)))
+
+    def test_missing_proposed_row_and_extra_source_row_block(self):
+        source = reading(SOURCE_TEXT.replace("Subtotal", "INK-2 Black Ink 2 1.00 2.00\nSubtotal"))
+        self.assertIn("not covered by exactly one", "; ".join(validate_source_reading(proposal(), source)))
+        draft = proposal()
+        draft.items.append(draft.items[0].model_copy(deep=True, update={
+            "line_number": 2, "product_name": field("Missing Ink"),
+        }))
+        self.assertIn("missing or ambiguous", "; ".join(validate_source_reading(draft, reading())))
+
+    def test_a_source_row_cannot_corroborate_two_proposed_items(self):
+        draft = proposal()
+        draft.items.append(draft.items[0].model_copy(deep=True, update={"line_number": 2}))
+        self.assertIn("repeats a source row", "; ".join(validate_source_reading(draft, reading())))
+
+    def test_duplicate_source_rows_are_ambiguous_even_with_matching_totals(self):
+        source = reading(SOURCE_TEXT.replace("Subtotal", "PEN-1 Blue Pen 3 0.10 0.30\nSubtotal"))
+        self.assertIn("missing or ambiguous", "; ".join(validate_source_reading(proposal(), source)))
+
+    def test_same_name_rows_with_different_codes_are_corroborated_one_to_one(self):
+        draft = proposal()
+        draft.items.append(draft.items[0].model_copy(deep=True, update={
+            "line_number": 2, "supplier_sku": field("PEN-2"),
+        }))
+        draft.subtotal, draft.total = field("0.60"), field("0.62")
+        text = SOURCE_TEXT.replace("Subtotal 0.30", "PEN-2 Blue Pen 3 0.10 0.30\nSubtotal 0.60").replace("Total 0.32", "Total 0.62")
+        self.assertEqual(validate_source_reading(draft, reading(text)), [])
+
+    def test_printed_line_amount_and_totals_are_independent_checks(self):
+        for old, new, message in (
+            ("3 0.10 0.30", "3 0.10 0.40", "printed line amount"),
+            ("Subtotal 0.30", "Subtotal 0.40", "printed subtotal"),
+            ("Tax 0.02", "Tax 0.20", "printed total"),
+            ("Total 0.32", "Total 0.50", "printed total"),
+            ("Total 0.32", "Total 0,32", "unsupported"),
+        ):
+            with self.subTest(new=new):
+                draft = proposal()
+                draft.subtotal = draft.tax = draft.total = None
+                self.assertIn(message, "; ".join(validate_source_reading(draft, reading(SOURCE_TEXT.replace(old, new)))))
+
+    def test_unknown_table_header_and_unknown_footer_block(self):
+        for text in (
+            SOURCE_TEXT.replace("PEN-1", "Description Cost Qty Amount\nPEN-1", 1),
+            SOURCE_TEXT + "\nINK-2 Black Ink 2 1.00 2.00",
+            SOURCE_TEXT.replace("Subtotal 0.30", "Subtotal 0.30\nDiscount 0.00"),
+        ):
+            with self.subTest(text=text):
+                self.assertIn("unsupported", "; ".join(validate_source_reading(proposal(), reading(text))))
+
+    def test_supported_header_and_page_local_evidence(self):
+        text = SOURCE_TEXT.replace("PEN-1", "Code / Barcode Description Qty Unit cost Line total\nPEN-1", 1)
+        self.assertEqual(validate_source_reading(proposal(), reading(text)), [])
+        draft = proposal()
+        draft.items[0].quantity.page = 2
+        self.assertIn("source row page", "; ".join(validate_source_reading(draft, reading())))
+
+    def test_second_ocr_must_confirm_dates_totals_and_complete_row_coverage(self):
+        for alternate in (
+            SOURCE_TEXT.replace("2026/11/04", "2026/11/05"),
+            SOURCE_TEXT.replace("Total 0.32", "Total 0.52"),
+            SOURCE_TEXT.replace("Subtotal", "INK-2 Black Ink 2 1.00 2.00\nSubtotal"),
+            SOURCE_TEXT.replace("3 0.10 0.30", "3 0,10 0,30"),
+        ):
+            with self.subTest(alternate=alternate):
+                self.assertIn("second OCR reading", "; ".join(validate_source_reading(proposal(), reading(), reading(alternate))))
+
+    def test_supported_multipage_table_requires_coverage_on_every_page(self):
+        source = reading(SOURCE_TEXT.split("Subtotal")[0])
+        source.pages.append(PageReading(2, "PDF text extraction", (
+            "Code / Barcode Description Qty Unit cost Line total\n"
+            "INK-2 Black Ink 1 0.20 0.20\nSubtotal 0.50\nTax 0.02\nTotal 0.52"
+        )))
+        draft = proposal()
+        self.assertIn("not covered by exactly one", "; ".join(validate_source_reading(draft, source)))
+        second_item = draft.items[0].model_copy(deep=True, update={
+            "line_number": 2, "product_name": field("Black Ink"), "supplier_sku": field("INK-2"),
+            "quantity": field("1"), "unit_purchase_cost": field("0.20"),
+        })
+        for name in ("product_name", "supplier_sku", "quantity", "unit_purchase_cost"):
+            getattr(second_item, name).page = 2
+        draft.items.append(second_item)
+        draft.subtotal, draft.total = field("0.50"), field("0.52")
+        self.assertEqual(validate_source_reading(draft, source), [])

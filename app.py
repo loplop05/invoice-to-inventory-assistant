@@ -10,7 +10,7 @@ import streamlit as st
 from invoice_app.agent_tools import build_invoice_agent, check_invoice_catalog
 from invoice_app.document_reader import DocumentReadError, InvoiceReading, read_invoice
 from invoice_app.invoice_agent import AgentRun, InvoiceAgentError
-from invoice_app.invoice_models import EvidenceField, InvoiceLineProposal, InvoiceProposal
+from invoice_app.invoice_models import EvidenceField, InvoiceApproval, InvoiceLineProposal, InvoiceProposal
 from invoice_app.invoice_posting import InvoicePostingError
 from invoice_app.invoice_workflow import (
     InvoiceWorkflowError, WorkflowResult, process_extracted_invoice,
@@ -546,8 +546,10 @@ def _approve_invoice(draft: dict, *, record_duplicate: bool = False) -> None:
         with st.spinner("Posting the approved invoice in one SQL transaction…"):
             result = process_extracted_invoice(
                 draft["stored_path"], original_file_name=draft["original_name"],
-                agent_run=run, selected_products=draft["selected_products"],
-                create_new_line_numbers=tuple(draft["new_product_lines"]),
+                agent_run=run, approval=InvoiceApproval(
+                    approved=True, selected_products=dict(draft["selected_products"]),
+                    create_new_line_numbers=tuple(draft["new_product_lines"]),
+                ),
             )
         draft["workflow_result"], draft["workflow_error"] = result, None
         _add_event(draft, "Approve and post invoice", "Invoice workflow response", result.status,
