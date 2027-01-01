@@ -14,13 +14,15 @@ py -3.11 -m venv .venv
 .\.venv\Scripts\python.exe -m pip check
 ```
 
-`requirements.txt` pins all six existing direct dependencies and automatically
+`requirements.txt` pins all seven direct dependencies and automatically
 loads `constraints.txt` to pin their transitive dependencies. The snapshot came
 from installed package metadata on 2027-01-01, rather than an unrelated global
 `pip freeze`. The global installation had Pillow 13.0.0, incompatible with
 Streamlit 1.52.2's `pillow<13` requirement. The snapshot instead uses Pillow 12.3.0,
 a release confirmed available through pip. The isolated install does not modify
-the global environment. Revisit direct and transitive pins together when updating
+the global environment. Phase 6 declares Pillow explicitly because the reader
+directly imports it for photo validation; its existing constrained version is
+unchanged, and no new installed package is introduced. Revisit direct and transitive pins together when updating
 dependencies; these version pins are not an artifact hash lock.
 
 Copy `.env.example` to a local `.env` only for running the application. Set
@@ -157,3 +159,48 @@ answers remain historical artifacts. `--rescore-only --input-results <path>` wri
 a new report using saved proposals and observations, without OCR/API/SQL calls;
 retained observations are labeled historical. The superseded `--retry-failed` pass
 was removed: the adapter owns the single shared failure retry, as in the workbench.
+
+## Final Phase 6 implementation and checks
+
+The app remains one modular Streamlit/Python application. Read-only catalog review
+batches every required name fallback into one streaming active-catalog read.
+Posting lazily loads the needed name candidates once under its own UPDLOCK /
+HOLDLOCK transaction and adds products created by earlier lines. NFKC/casefold/
+ASCII-token normalization remains in Python, with all ambiguous candidates kept.
+There is still one O(catalog) scan when names are needed; an indexed normalized
+column was not justified without evidence and a safe catalog-write/backfill path.
+Identifier, duplicate, active-product and barcode rechecks remain independent SQL
+reads, and stock changes remain SQL deltas inside the same transaction. No
+workbench cache or copied quantity authorizes a write.
+
+Source validation starts from fresh file bytes, with bounded SHA-256 checks before
+and after. Within that check only, the 350-DPI pass reuses native PDF-text pages;
+every scanned page still receives a separate 300-DPI and 350-DPI OCR observation.
+Persisted readings and model OCR retries cannot replace source corroboration.
+The per-OCR-process timeout remains 30 seconds. A cooperative 600-second document
+deadline (20 pages × 30 seconds) checks progress and caps the next OCR timeout to
+the remaining time. File/page/pixel/text/request/tool ceilings remain. Native
+PyMuPDF/Pillow decoding is not an interruptible parser sandbox; no hard native
+decoder wall-time guarantee is claimed.
+
+Optional RAG configuration and manual ordered SQL setup are documented in
+[README](../README.md) and [operations](PHASE4_OPERATIONS.md). RAG's 1–30 second
+timeout is the urllib network timeout, not a whole-process deadline. It has no
+automatic retry, and byte/context/question/item/tool-call caps still apply.
+
+The Phase 6 request authorized this **focused offline run once**, followed only
+by affected fixes/checks:
+
+```powershell
+.\.venv\Scripts\python.exe -m unittest tests.test_phase6 tests.test_posting tests.test_validation tests.test_extraction_flow tests.test_phase4 -v
+```
+
+See [progress](REFACTOR_PROGRESS.md) for actual commands, fixture corrections and
+operation counts. The temporary count experiment additionally loads just three
+posting functions from the starting Git version into a fake-only fixture; it
+does not run historical code on SQL. Offline test fakes and ordinary Python
+entry points remain directly runnable without a database, invoice or API key.
+Live SQL/schema commands, external RAG, OCR/LLM evaluation and a complete UI flow
+remain **NOT VERIFIED** and require separate isolated authorization. The previous
+full-suite command is for future explicitly authorized regressions, not an
+instruction to rerun the full suite during this phase.

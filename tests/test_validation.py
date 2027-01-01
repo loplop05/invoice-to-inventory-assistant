@@ -140,14 +140,16 @@ class SourceValidationTests(OfflineTestCase):
         for scanned, expected_calls in [(False, 1), (True, 2)]:
             with self.subTest(scanned=scanned), patch(
                 "invoice_app.source_validation.read_invoice", return_value=reading(scanned=scanned),
-            ) as reader:
+            ) as reader, patch("invoice_app.source_validation.source_file_hash", return_value="unchanged"):
                 self.assertEqual(validate_source_file(proposal(), "fictional.pdf"), [])
                 self.assertEqual(reader.call_count, expected_calls)
                 if scanned:
-                    reader.assert_called_with("fictional.pdf", ocr_dpi=350, ocr_psm=4)
+                    reader.assert_called_with("fictional.pdf", ocr_dpi=350, ocr_psm=4,
+                                              _primary_reading=reader.return_value)
 
     def test_unreadable_source_becomes_a_blocking_issue(self):
-        with patch("invoice_app.source_validation.read_invoice", side_effect=DocumentReadError("unreadable")):
+        with patch("invoice_app.source_validation.read_invoice", side_effect=DocumentReadError("unreadable")), \
+                patch("invoice_app.source_validation.source_file_hash", return_value="unchanged"):
             self.assertIn("source could not be read for posting", validate_source_file(proposal(), "fictional.pdf")[0])
 
     def test_unsupported_numeric_layouts_block_instead_of_silently_passing(self):

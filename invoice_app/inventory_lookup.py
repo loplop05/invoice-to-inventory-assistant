@@ -110,23 +110,41 @@ def find_product_by_exact_name(
 ) -> list[dict[str, Any]]:
     """Find active products whose normalized names are exactly equal."""
 
-    normalized_target = normalize_product_name(product_name)
-    if not normalized_target:
-        return []
+    return find_products_by_exact_names([product_name], settings).get(
+        normalize_product_name(product_name), []
+    )
 
+
+def group_exact_names(rows, names):
+    """Keep every exact candidate for requested names, using the Python policy.
+
+    Stream rows once instead of retaining the whole catalog. SQL collation cannot
+    substitute for NFKC/casefold/ASCII-token normalization (including ambiguity).
+    """
+    matches = {normalize_product_name(name): [] for name in names}
+    for row in rows:
+        key = normalize_product_name(str(row[2]))
+        if key in matches:
+            matches[key].append(row)
+    return matches
+
+
+def find_products_by_exact_names(
+    product_names: list[str], settings: DatabaseSettings | None = None,
+) -> dict[str, list[dict[str, Any]]]:
+    """One streaming catalog read for all name fallbacks in this review pass."""
+    names = [name for name in product_names if normalize_product_name(name)]
+    if not names:
+        return {}
     with connect(settings) as connection:
         cursor = connection.cursor()
         cursor.execute(
             "SELECT ProductId, InternalSKU, ProductName, Barcode, "
             "QuantityOnHand, PurchaseCost, SellingPrice "
-            "FROM dbo.Products "
-            "WHERE IsActive = 1"
+            "FROM dbo.Products WHERE IsActive = 1"
         )
-        return [
-            _product_row(row)
-            for row in cursor.fetchall()
-            if normalize_product_name(row[2]) == normalized_target
-        ]
+        return {key: [_product_row(row) for row in rows]
+                for key, rows in group_exact_names(cursor, names).items()}
 
 
 def check_duplicate(
@@ -245,10 +263,7 @@ def check_invoice_catalog(
 
     def lookup(title, function, *arguments):
         name = function.__name__
-        cache_arguments = list(arguments)
-        if name == "find_product_by_exact_name":
-            cache_arguments = [normalize_product_name(arguments[0])]
-        key = (name, json.dumps(cache_arguments, ensure_ascii=False))
+        key = (name, json.dumps(arguments, ensure_ascii=False))
         if key in cache:
             record = replace(cache[key], cached=True)
         else:
@@ -286,7 +301,7 @@ def check_invoice_catalog(
         if error:
             errors.append(f"Duplicate check failed: {error}")
 
-    line_results = {}
+    line_results, name_items = {}, []
     for item in proposal.items:
         number = item.line_number
         line_errors, code_matches = [], []
@@ -312,10 +327,18 @@ def check_invoice_catalog(
         match = match_products(supplier_products, barcode_products, sku=sku, barcode=barcode,
                                lookup_errors=tuple(line_errors))
         if match.status == "unmatched" and (item.product_name.value or "").strip():
-            name = item.product_name.value.strip()
-            candidates, error = lookup(f"Line {number}: exact product-name lookup", find_product_by_exact_name, name)
-            match = match_products((), (), tuple(_catalog_product(p) for p in (candidates or [])),
-                                   name=name, lookup_errors=(error,) if error else ())
+            name_items.append(item)
         line_results[number] = match
+
+    if name_items:
+        names = list(dict.fromkeys(item.product_name.value.strip() for item in name_items))
+        candidates, error = lookup("Batch exact product-name lookup", find_products_by_exact_names, names)
+        for item in name_items:
+            name = item.product_name.value.strip()
+            products = (candidates or {}).get(normalize_product_name(name), [])
+            line_results[item.line_number] = match_products(
+                (), (), tuple(_catalog_product(p) for p in products), name=name,
+                lookup_errors=(error,) if error else (),
+            )
 
     return CatalogCheck(supplier_id, duplicate, line_results, errors, calls)

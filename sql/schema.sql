@@ -1,7 +1,8 @@
 /*
 Invoice-to-Inventory Assistant: initial SQL Server schema.
 
-Run this script once inside the InvoiceInventoryAssistant database.
+Fresh empty database only; use python -m invoice_app.database initialize.
+Existing databases use ordered migrations, never this snapshot.
 The app will create internal SKUs in Python by reading the next value from
 dbo.InternalSkuSequence and formatting it as NEW-000001, NEW-000002, and so on.
 */
@@ -216,4 +217,14 @@ CREATE TABLE dbo.ReviewDrafts
 );
 GO
 CREATE INDEX IX_ReviewDrafts_Status ON dbo.ReviewDrafts(Status, UpdatedAt);
+GO
+
+/* Fresh snapshot includes migrations 001 through 004. */
+CREATE TABLE dbo.SchemaVersion
+(
+    Id INT NOT NULL CONSTRAINT PK_SchemaVersion PRIMARY KEY CHECK (Id = 1),
+    Version INT NOT NULL CHECK (Version >= 0)
+);
+GO
+INSERT INTO dbo.SchemaVersion (Id, Version) VALUES (1, 4);
 GO

@@ -2,7 +2,6 @@
 
 from contextlib import contextmanager
 from dataclasses import dataclass
-from hashlib import sha256
 import json
 import os
 from pathlib import Path
@@ -11,10 +10,10 @@ from uuid import UUID, uuid4
 from invoice_app.access import require_permission
 from invoice_app.agent_run_history import record_agent_run
 from invoice_app.database import connect
-from invoice_app.document_reader import InvoiceReading, PageReading
+from invoice_app.document_reader import DocumentReadError, InvoiceReading, PageReading, source_file_hash
 from invoice_app.invoice_agent import AgentRun
 from invoice_app.invoice_models import InvoiceApproval, InvoiceProposal, validate_invoice_approval
-from invoice_app.resource_limits import MAX_FILE_BYTES, MAX_INVOICE_TEXT, MAX_PAGES, MAX_SNAPSHOT_BYTES
+from invoice_app.resource_limits import MAX_INVOICE_TEXT, MAX_PAGES, MAX_SNAPSHOT_BYTES
 
 
 DATA_DIR = Path(__file__).resolve().parent.parent / "data"
@@ -175,9 +174,10 @@ def source_file(path):
 
 
 def file_hash(path):
-    if Path(path).stat().st_size > MAX_FILE_BYTES:
-        raise DraftError("The source exceeds the 25 MB upload limit.")
-    return sha256(Path(path).read_bytes()).hexdigest()
+    try:
+        return source_file_hash(path)
+    except DocumentReadError as error:
+        raise DraftError(str(error)) from error
 
 
 def create_draft(path, original_name, *, reading=None, agent_run=None, settings=None):

@@ -10,7 +10,7 @@ import re
 import unicodedata
 from typing import Literal
 
-from invoice_app.document_reader import DocumentReadError, InvoiceReading, read_invoice
+from invoice_app.document_reader import DocumentReadError, InvoiceReading, read_invoice, source_file_hash
 from invoice_app.invoice_models import EvidenceField, InvoiceProposal
 
 
@@ -322,12 +322,17 @@ def validate_source_file(proposal: InvoiceProposal, file_path: str | Path) -> li
     """Read the original invoice and check two OCR passes for scanned pages."""
 
     try:
+        path = Path(file_path)
+        before_hash = source_file_hash(path)
         reading = read_invoice(file_path)
         second_reading = (
-            read_invoice(file_path, ocr_dpi=SECOND_OCR_DPI, ocr_psm=SECOND_OCR_PSM)
+            read_invoice(file_path, ocr_dpi=SECOND_OCR_DPI, ocr_psm=SECOND_OCR_PSM,
+                         _primary_reading=reading)
             if "Tesseract OCR" in reading.methods_used
             else None
         )
-    except DocumentReadError as error:
+        if source_file_hash(path) != before_hash:
+            return ["source changed while it was being checked; reload the invoice."]
+    except (DocumentReadError, OSError) as error:
         return [f"source could not be read for posting: {error}"]
     return validate_source_reading(proposal, reading, second_reading)

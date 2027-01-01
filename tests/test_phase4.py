@@ -219,7 +219,10 @@ class DurableDraftTests(OfflineTestCase):
         schema = Path("sql/schema.sql").read_text(encoding="utf-8")
         migration = Path("sql/migrations/004_review_drafts.sql").read_text(encoding="utf-8")
         start = "CREATE TABLE dbo.ReviewDrafts"
-        self.assertEqual(schema[schema.index(start):].strip(), migration[migration.index(start):].strip())
+        # Compare the durable-review contract only; the fresh snapshot also has
+        # the Phase 6 installation-version marker after this section.
+        review_schema = schema.split("/* Fresh snapshot includes migrations", 1)[0]
+        self.assertEqual(review_schema[review_schema.index(start):].strip(), migration[migration.index(start):].strip())
 
 
 class StagedRecoveryTests(OfflineTestCase):
@@ -335,8 +338,8 @@ class ResourceLimitTests(OfflineTestCase):
             document_reader._check_document([page], 300)
 
     def test_rag_request_disabled_and_oversized_response_are_bounded(self):
-        off = rag_client.RagClient(rag_client.RagSettings(False, "http://offline.invalid", 1))
-        on = rag_client.RagClient(rag_client.RagSettings(True, "http://offline.invalid", 1))
+        off = rag_client.RagClient(rag_client.RagSettings(False, "https://offline.invalid", 1))
+        on = rag_client.RagClient(rag_client.RagSettings(True, "https://offline.invalid", 1))
         with patch.object(rag_client, "urlopen") as open_url:
             with self.assertRaises(rag_client.RagClientError):
                 off.ask("fictional question")

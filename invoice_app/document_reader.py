@@ -2,9 +2,11 @@
 
 from dataclasses import dataclass
 from pathlib import Path
+from hashlib import sha256
 import math
 import subprocess
 import tempfile
+import time
 
 import pymupdf
 from PIL import Image
@@ -12,6 +14,7 @@ from PIL import Image
 from invoice_app.resource_limits import (
     MAX_FILE_BYTES, MAX_PAGES, MAX_PAGE_PIXELS, MAX_DOCUMENT_PIXELS,
     MAX_DPI, MAX_PAGE_TEXT, MAX_INVOICE_TEXT,
+    MAX_DOCUMENT_SECONDS, OCR_TIMEOUT_SECONDS,
 )
 
 
@@ -23,6 +26,18 @@ OCR_PSM = 4
 
 class DocumentReadError(Exception):
     """A user-friendly error raised when an invoice cannot be read."""
+
+
+def source_file_hash(file_path: str | Path) -> str:
+    """Hash bounded source bytes without loading a second full copy into memory."""
+    digest, size = sha256(), 0
+    with Path(file_path).open("rb") as source:
+        for block in iter(lambda: source.read(64 * 1024), b""):
+            size += len(block)
+            if size > MAX_FILE_BYTES:
+                raise DocumentReadError("Invoice file exceeds the 25 MB limit.")
+            digest.update(block)
+    return digest.hexdigest()
 
 
 @dataclass(frozen=True)
@@ -60,6 +75,8 @@ def _read_page(
     page_number: int,
     ocr_dpi: int,
     ocr_psm: int,
+    *,
+    timeout_seconds: float = OCR_TIMEOUT_SECONDS,
 ) -> PageReading:
     """Use the PDF text layer first, then Tesseract when needed."""
     native_text = page.get_text("text", sort=True).strip()
@@ -78,7 +95,7 @@ def _read_page(
             subprocess.run(
                 ["tesseract", "stdin", "stdout", "-l", "eng", "--psm", str(ocr_psm)],
                 input=image_bytes, stdout=output, stderr=subprocess.DEVNULL,
-                check=True, timeout=30,
+                check=True, timeout=timeout_seconds,
             )
             if output.tell() > MAX_PAGE_TEXT * 4:
                 raise DocumentReadError("OCR text exceeds the page limit.")
@@ -151,6 +168,7 @@ def read_invoice(
     *,
     ocr_dpi: int = OCR_DPI,
     ocr_psm: int = OCR_PSM,
+    _primary_reading: InvoiceReading | None = None,
 ) -> InvoiceReading:
     """Read an English PDF or image and return text page by page."""
     path = Path(file_path)
@@ -176,12 +194,31 @@ def read_invoice(
         raise DocumentReadError("This file could not be opened as a document.") from error
 
     pages = []
+    deadline = time.monotonic() + MAX_DOCUMENT_SECONDS
     try:
         _check_document(document, ocr_dpi)
+        if _primary_reading is not None and (
+            len(_primary_reading.pages) != len(document)
+            or [p.page_number for p in _primary_reading.pages] != list(range(1, len(document) + 1))
+        ):
+            raise DocumentReadError("Source pages changed during corroboration.")
         for index, page in enumerate(document, start=1):
-            pages.append(_read_page(page, index, ocr_dpi, ocr_psm))
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise DocumentReadError("Invoice reading exceeded the document time limit.")
+            primary = _primary_reading.pages[index - 1] if _primary_reading else None
+            # Only used within a fresh source check on unchanged bytes. Never reuse
+            # OCR text for its own independent second observation.
+            if primary is not None and primary.method == "PDF text extraction":
+                _check_text(primary.text)
+                pages.append(primary)
+            else:
+                pages.append(_read_page(page, index, ocr_dpi, ocr_psm,
+                                        timeout_seconds=min(OCR_TIMEOUT_SECONDS, remaining)))
             if len(InvoiceReading(pages).text) > MAX_INVOICE_TEXT:
                 raise DocumentReadError("Invoice exceeds the total text limit.")
+        if time.monotonic() > deadline:
+            raise DocumentReadError("Invoice reading exceeded the document time limit.")
     except DocumentReadError:
         raise
     except Exception:

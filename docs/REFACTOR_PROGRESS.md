@@ -1,5 +1,24 @@
 # Refactor progress
 
+## Final implementation status (2027-01-01)
+
+**All six phases are implemented.** This table and the final Phase 6 acceptance
+record supersede older “next phase / not started” milestone notes, which remain
+as historical evidence. There is no seventh refactoring phase. Implementation
+completion is not a production-readiness or deployment claim.
+
+| Phase | Implementation | Verification evidence and remaining limits |
+| --- | --- | --- |
+| 1: reproducible foundation | Complete | Historical fresh Windows/Python 3.11.8 pinned install, dependency/import checks and 37 offline checks passed. Hosted CI not observed here. |
+| 2: bounded extraction/evaluation | Complete | 41 focused fake-only checks passed; repeated-tool reproduction reduced from 9 requests / 8 executions to 2 / 1 before no-progress termination. Live extraction/evaluation not revalidated. |
+| 3: deterministic approval/source/posting | Complete | 54 distinct focused offline checks passed. Complete source rows, totals, explicit approval and atomic write contracts retained. Real SQL constraints/concurrency/rollback not established. |
+| 4: local protection/durable lifecycle | Implemented; operational gates pending | 87 distinct focused offline checks passed. Migration 004 remains unapplied; SQL recovery/races, certificates/grants, trusted shared access and retention/backup remain release gates. |
+| 5: modular review/shared matching | Complete | 90 distinct focused offline checks passed. `app.py` is presentation/composition; review and matching live in existing Python owners. Full live workbench remains NOT VERIFIED. |
+| 6: final bounded work/native startup | Implemented; release verification pending | 106 distinct focused offline checks passed, including 19 new Phase 6 methods; fake operation comparisons and dependency consistency passed. SQL setup, external services, OCR/LLM and complete UI checks remain NOT VERIFIED. |
+
+Counts belong to each milestone and overlap; do not sum them into a fabricated
+cross-phase coverage number. See each record below for actual attempts and limits.
+
 ## Phase 1 — complete (2027-01-01)
 
 Starting commit: `f9cc6dfb60ba5bf2214e99f4cec783e8f7adcbc5`
@@ -561,3 +580,182 @@ not started.** Carry forward migration 004 (unapplied), isolated SQL race/rollba
 recovery verification, live restart/resume, trusted SQL transport/runtime grants,
 shared identity/authorization/ingress and retention/backup policy. External sharing
 remains disabled. See `PHASE4_OPERATIONS.md` for those existing operational gates.
+
+## Phase 6 - implemented; release verification pending (2027-01-01)
+
+Starting commit: `328c4a5eeccf7cb6d57c134533a3e17aad801f91`, clean working tree.
+Read AGENTS/RTK, handoff, checklist and the phase record. Confirmed Phases 1–5 from
+their records and inspected the residual lookup/posting, reader/source-validation,
+limits, optional context, configuration/dependencies, schema and startup paths,
+plus their immediate consumers/tests. No repeated repository audit, full test
+suite, expensive benchmark, framework, Docker, service, database or agent delegation.
+
+### Final changes and boundaries
+
+- `inventory_lookup.py`: `find_products_by_exact_names` groups all review name
+  fallbacks in one streaming active-catalog read. The public singular lookup
+  remains an adapter. Shared `group_exact_names` preserves the exact NFKC /
+  casefold / ASCII-token algorithm and all ambiguous candidates, retaining only
+  requested-name candidates instead of a full fetched catalog list. Identifier
+  matches/errors/conflicts still prevent fallback. One real batch outcome is
+  recorded; the activity log does not fabricate per-line SQL executions/cache hits.
+- `invoice_posting.py`: name facts load lazily once under the existing UPDLOCK /
+  HOLDLOCK transaction, only when a fallback is needed. Products created by earlier
+  lines are added to those name facts. Posting does not import workbench results
+  or cache stock quantities. Duplicate checks, exact SKU/barcode queries (including
+  inactive/conflicting identifiers), active/barcode rechecks, explicit reviewer
+  approval/creation, new-SKU uniqueness, Decimal stock/cost, mapping provenance,
+  all-or-nothing commit/rollback and unchanged SellingPrice remain. Intervening
+  supplier mappings and barcode writes still receive fresh SQL reads. The choice
+  was the smallest name batch, not a persistent cache or normalization column.
+  **One O(catalog) scan still exists per pass that needs names**, with broad
+  transaction locks; real lock/query cost remains NOT VERIFIED. There is no
+  measured justification for a more invasive indexed normalization/backfill path.
+- `document_reader.py`, `source_validation.py`, `review_drafts.py`: bounded
+  streaming source hashing replaces the full-file hash copy and is shared through
+  the preserved draft `file_hash` interface. A fresh posting-source check hashes
+  before and after reading. The independent 350-DPI pass reuses native PDF text
+  only from that same fresh check, with unchanged bytes and page numbering/count;
+  scanned pages still have separate 300- and 350-DPI observations. Saved readings,
+  an agent OCR result or model confidence cannot corroborate themselves. Existing
+  retry success/failure caching and durable attempt reservation remain unchanged.
+  All row/date/total/code/page/coverage checks still run on both readings.
+- `resource_limits.py`: centralized 30-second OCR process timeout is retained;
+  a cooperative document deadline is 600 seconds (20 × 30) and limits the next
+  OCR process to remaining time. Existing 25 MB, 20-page, 450-DPI, 40M page / 200M
+  document pixel, embedded-image, 30K page / 100K invoice text, request, argument,
+  response and snapshot ceilings remain. Native decoding is not a process sandbox
+  or a hard interruptible wall-time guarantee. Source checks add two bounded
+  integrity-hash file reads; no overall file-I/O or OCR-time saving is claimed.
+- `rag_client.py`: disabled by default; integer timeout 1–30, validated HTTP(S)
+  URL without URL credentials/query/fragment, HTTPS for non-loopback endpoints,
+  optional secret-hidden `RAG_API_KEY` (X-API-Key) or `RAG_BEARER_TOKEN` (Bearer),
+  mutually exclusive. No redirects or automatic retries. Strict nonempty text
+  answer, optional text search mode, string/object source/evidence lists capped
+  at 20 each, finite JSON, 2K question, 128K byte and 20K context limits. Context
+  remains untrusted/advisory and cannot authorize writes. The urllib timeout is a
+  network timeout, not an invented whole-process deadline. No service was enabled.
+- `database.py`, `sql/schema.sql`: manual `initialize`, `status`, and `migrate`
+  commands, never called by app startup. Empty-database initialization is guarded;
+  the fresh snapshot includes all historical migrations and schema version 4.
+  Unversioned installations require an explicitly inspected completed baseline;
+  basic object/provenance/index probes reject inconsistent claims. The version
+  marker and ordered pending DDL are in one SQL transaction with an operator
+  application lock. Versions beyond the supported schema are rejected. The marker
+  is not a full drift detector or a substitute for inspecting index keys/filters,
+  constraints and columns. All historical migration files remain unchanged.
+  **No database or migration was touched.** Legacy mappings without real source
+  provenance and existing processed duplicates require operator investigation;
+  no invented backfill, weakened constraint or automatic data cleanup is added.
+- `requirements.txt`: Pillow 12.3.0 promoted from the unchanged constraint snapshot
+  to a direct declaration because photo validation imports PIL. Seven direct
+  dependencies, no new installed package, no changed pin and no unused dependency
+  proven. CI import declaration includes PIL; hosted CI remains NOT VERIFIED.
+  `.env.example` names the selected `gpt-4o-mini` and documents optional RAG auth;
+  no secret values were printed and no local configuration or data was changed.
+- README/development/operations give native Windows/Python/Streamlit commands,
+  SQL/Tesseract/ODBC prerequisites, separate new/existing database sequences,
+  runtime versus schema-admin access, trusted transport, local file permissions,
+  and controlled-deployment gates. App binding/CORS/XSRF and local permission
+  defaults remain. A private local working copy is required for controlled invoice
+  storage, instead of a publicly shared/synced invoice folder. Shared access remains
+  disabled pending trusted identity and ingress. Handoff/checklist/AGENTS now name
+  all six phases implemented and preserve the actual verification blockers.
+
+### Scoped cleanup evidence
+
+Targeted `rg` references covered definitions and their lookup/posting/source/draft
+consumers, focused fixtures and current guides, plus the scoped Git diff. No
+blanket “no internal caller means unused” deletion was used.
+
+| Removed/replaced | Reference evidence and retained contract |
+| --- | --- |
+| Repeated exact-name scan/filter loops | Review's singular loop and posting's private `_find_by_exact_name` had only the inspected batch/posting consumers. Replaced by `group_exact_names` and batch readers; public `find_product_by_exact_name` remains. No duplicate SQL/Python normalization algorithm was added. |
+| Old name-specific cache-argument branch and temporary argument copy | The only live catalog name operation is now one batch. Removed the unreachable singular-name special case; identical supplier/code/duplicate reads still reuse pass-local outcomes. |
+| Full-file draft hash implementation and its `sha256` / size imports | Draft `file_hash` callers still use their existing interface and error boundary; source/draft paths share the bounded reader helper instead of duplicating byte-copy hashing. |
+| Redundant RAG environment URL/timeout checks | Validation is centralized on settings construction, including explicit settings objects. Removed the duplicated range/empty checks and superseded direct-urlopen import; HTTP errors remain safely reported. |
+| Outdated active setup instructions | README now includes configuration and SQL preparation before app use; operations uses ordered operator setup rather than an untracked manual migration step. Historical milestone records remain marked historical. |
+
+**No tracked files were deleted in Phase 6.** No fixture, sample, independent
+source/posting check, migration, constraint, historical evaluation/report, public
+setup/read/extraction/lookup interface or user data was removed. The prior phases'
+documented module deletions remain preserved in their own records. Private text /
+decimal helpers at quarantine/posting boundaries and source normalization were
+kept where their validation/error contracts support independent safety checks.
+
+### Actual offline evidence
+
+Used the existing ignored pinned Windows environment through RTK. Added
+`tests/test_phase6.py` with **19 methods**; adapted the affected lookup/streaming,
+source-hash, URL-fixture and schema-contract fixtures in four existing test files.
+The focused selection guards database/network/model/document/OCR execution and
+uses temporary non-document bytes, recording SQL mocks and an in-memory HTTP stub.
+The final review also closed an offline-harness gap: the initial two schema
+fixtures reached the database environment loader before missing-settings errors.
+They did not reach SQL. `tests/helpers.py` now patches the database and RAG dotenv
+aliases as well as the existing agent/access aliases, so future checks cannot
+implicitly load a developer's local configuration. No secret values were printed.
+
+| Observation | Actual result |
+| --- | --- |
+| Initial focused selection (Phase 6, posting, validation, extraction composition, Phase 4) | 106 methods: **102 passed**, 2 fixture errors and 2 fixture failures. |
+| Cause and affected-only correction | One new mock needed `autospec` for its callable name; two initialization fixtures needed explicit dummy settings so no environment configuration was loaded; the old schema-tail assertion needed to isolate the unchanged ReviewDrafts contract before the new version marker. **All four affected checks passed** on rerun; no production failure was hidden. |
+| Distinct checks passing | **106**, including all 19 new methods. No full-suite run or repeated focused suite. |
+| Review name fixture: three distinct targets, four catalog rows including full-width Unicode / ambiguous name | Three individual lookup reads → **one batch read**, identical complete candidates and unmatched result; explicit refresh saw changed stock display. Streaming path did not call `fetchall`. |
+| Posting comparison against the actual starting-HEAD functions, same three existing name-only lines | **16 → 14 fake SQL statements; 3 → 1 locked name scans**. Three per-line active-product checks and all three stock updates remain. No real SQL, timings or runtime-speed claim. |
+| Same-transaction creation fixture | Two normalized-equivalent lines share one explicitly created product; one locked name scan, one product insert, two stock updates, one commit. |
+| Three-page reading fixture: two native pages, one scanned page | Unoptimized two full passes: **6 page-reading calls**; scoped native reuse: **4**. Document opens **2 → 2**, OCR observations **2 → 2** at 300/350 DPI. These are fake calls, not OCR accuracy or elapsed-time measurements. |
+| OCR/hash/resource guards | Changed bytes/page counts, deadline exhaustion, total-text overflow and hash-byte overflow block. Existing page/pixel/request/tool caps and source mismatch/coverage/totals checks passed in the focused selection. |
+| RAG contract | In-memory response stub verified POST path/body, three auth variants, timeout forwarding, disabled default, invalid settings, shape/byte/item/context rejection, failure/no-retry and redirect denial. No HTTP server or external request used. |
+| SQL setup contract | Recording fakes checked empty-only init, explicit baseline, migration 004 only after baseline 3, version no-op/future denial, marker ordering, context rollback/close on DDL failure and basic baseline probes. This does not establish real SQL transaction or lock behavior. |
+| Dependency consistency | Existing pinned environment `python -m pip check`: **No broken requirements found**. No package installation or version change. |
+| Final affected posting checks | After a readability-only simplification of the fallback expression, three affected checks (locked batch count, same-invoice creation and ambiguous names) passed. Repeated methods, no additional distinct checks. |
+| Offline environment-loader guard follow-up | After patching the two missing dotenv aliases, the three affected initialization/RAG/default-transport checks passed. Repeated methods; no additional distinct checks or real configuration output. |
+| Final syntax/import/configuration review | All **14 changed/new Python paths** parsed; scoped import-name inspection found no unused imports. Installed metadata matched all **7 direct pins**. Sample environment and Streamlit TOML checks confirmed selected model, RAG off, encrypted verified SQL defaults, loopback/CORS/XSRF and 25 MB upload limit. These static configuration checks did not load real `.env`. |
+| Operator CLI / whitespace | `python -m invoice_app.database --help` displayed the expected explicit actions without connecting. `git diff --check` passed. Existing Windows CRLF conversion notices are not runtime or whitespace failures. |
+
+Main authorized selection:
+
+```text
+rtk proxy tmp/phase1-venv/Scripts/python.exe -m unittest tests.test_phase6 tests.test_posting tests.test_validation tests.test_extraction_flow tests.test_phase4 -v
+```
+
+The four failed fixtures reran by individual method name; the final affected
+posting and environment-loader checks above followed their scoped edits. The ignored
+one-shot `tmp/phase6_counts.py` compiled only `post_invoice`, `_resolve_product`,
+and `_find_by_exact_name` from `git show HEAD:invoice_app/invoice_posting.py`,
+then used the same guarded fake fixture for both versions; command:
+`rtk proxy tmp/phase1-venv/Scripts/python.exe -m tmp.phase6_counts`.
+Tests cover the lasting behavior without depending on that historical HEAD or
+the ignored experiment script. No historical artifact was rewritten.
+
+### Final lightweight acceptance and release gates
+
+Review uses this progress record, scoped Git diff and relevant changed files only.
+No production-ready score, deployment success or real runtime speedup is asserted.
+The stack is still one modular monolith and no further implementation phase is
+planned. All requested implementation work is complete; the following acceptance
+and operational gates remain **NOT VERIFIED / unresolved**:
+
+1. Separately authorized **isolated SQL**: fresh initialization and the actual
+   legacy upgrade/baseline, version/no-op behavior, concurrent setup and DDL
+   rollback; inspect full keys/filters/constraints and mapping provenance.
+   Migration 004 and the version marker remain unapplied.
+2. Isolated posting/review concurrency, duplicate-post races, same-invoice mapping
+   behavior on real SQL collation, transaction locks/rollback, unknown commit,
+   optimistic saves/OCR reservations and terminal file/history recovery. The
+   broad locked name scan's real contention/cost is also NOT VERIFIED.
+3. Dedicated runtime grants, trusted SQL certificate/name verification and
+   production configuration; actual current Tesseract/PATH, English data, ODBC
+   patch and server availability were not probed in this phase.
+4. Authorized OCR/LLM evaluation, external Public-RAG contract (if it is needed),
+   and the complete Streamlit upload/review/map/approve/post/duplicate/quarantine
+   plus restart/resume/recovery flow. Fakes do not establish these outcomes.
+5. Shared identity-to-review/post authorization and TLS ingress are absent;
+   external sharing remains disabled. Retention/archival, secure local storage,
+   backup/restore and capacity policy still need an owner. No automatic purge
+   or authentication infrastructure was invented.
+
+No external RAG, SQL, OCR/LLM evaluation, paid request, real invoice, deployment,
+publication, Git commit, push or merge occurred. Local data/credentials and all
+historical migrations/evaluation evidence remain intact.

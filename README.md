@@ -21,32 +21,102 @@ Inventory changes require the explicit **Approve and post invoice** action. Revi
 - `data/inbox`, `data/processed`, and `data/quarantine` - local invoice working folders.
 - `requirements.txt` and `.env.example` - Python dependencies and portable settings.
 
-## Run locally
+## Run locally on Windows
 
-1. Install Python 3.11 (Windows x64 is the verified Phase 1 setup).
-2. Open a terminal in this project folder.
-3. Create a virtual environment with: python -m venv .venv
-4. Activate it. In Windows PowerShell, run: .venv\Scripts\Activate.ps1
-5. Install pinned Python packages with: python -m pip install -r requirements.txt
-6. Install Tesseract OCR and its English language data. The Tesseract installation guide links to the Windows installers and explains how to add Tesseract to PATH.
-7. Close and reopen PowerShell, then check Tesseract with: tesseract --version
-8. Start the app with: streamlit run app.py
-9. Open the local address printed in the terminal and upload a sample invoice.
+Install Windows x64 CPython 3.11, SQL Server (Express is sufficient), Microsoft
+ODBC Driver 18 for SQL Server, and Tesseract 5.x with English `eng` data on PATH.
+Python packages do not install SQL Server, the ODBC driver, or Tesseract. Current
+machine connectivity and OCR availability are **NOT VERIFIED**. Historical
+prerequisite observations are in [development](docs/DEVELOPMENT.md).
 
-Tesseract is a separate computer program; installing the Python packages alone is not enough. Windows setup guidance is available at https://github.com/tesseract-ocr/tessdoc/blob/main/Installation.md.
+From the repository root in PowerShell:
 
-Uploaded files are local working data and are ignored by Git.
+```powershell
+py -3.11 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+.\.venv\Scripts\python.exe -m pip check
+tesseract --version
+tesseract --list-langs
+.\.venv\Scripts\python.exe -c "import pyodbc; print(pyodbc.drivers())"
+```
 
-See [the development guide](docs/DEVELOPMENT.md) for the dependency snapshot,
-ODBC/Tesseract prerequisites, and the offline `unittest` command. See
-[refactor progress](docs/REFACTOR_PROGRESS.md) for exact verification and limitations.
+On a new checkout, copy `.env.example` to `.env`. Keep an existing `.env` intact.
+Set `OPENAI_API_KEY` outside source and retain the selected `OPENAI_MODEL=gpt-4o-mini`.
+Set `SQL_SERVER`, `SQL_DATABASE`, `SQL_DRIVER`, and `SQL_AUTH` for this computer;
+SQL authentication also requires `SQL_USER` and `SQL_PASSWORD`. Windows
+authentication uses the Windows account running Python. Keep SQL encrypted with
+certificate verification; an explicit self-signed bypass is for development only.
+
+Prepare the database using the sequence below, then start the single app:
+
+```powershell
+.\.venv\Scripts\python.exe -m streamlit run app.py --server.address 127.0.0.1
+```
+
+Open the printed loopback URL. Upload/extraction may send invoice text to the
+configured OpenAI service and incur usage costs; startup alone does not extract
+an invoice. Optional Public-RAG stays disabled. Uploaded files and credentials
+are ignored by Git. Keep write access to `data/inbox`, `data/processed`, and
+`data/quarantine` restricted to the trusted OS account. Do not put live invoices
+in a publicly shared or synced project directory; provision a private local
+working copy for controlled use.
+
+The pinned setup and offline checks are described in [development](docs/DEVELOPMENT.md).
+[Refactor progress](docs/REFACTOR_PROGRESS.md) records evidence and verification limits.
 
 ## SQL Server
 
-Configure the connection in a local `.env` file using `.env.example`; do not commit credentials. `sql/schema.sql` defines the inventory, invoices, line items, issues, and run history. The app uses parameterized read queries and the controlled posting service owns SQL writes. Internal SKUs stay separate from supplier codes and barcodes.
+Use a separate schema-administration identity and an isolated database first.
+The workbench never creates a database or applies migrations automatically.
+
+- **New database:** provision an empty database, configure its name, then run
+  `.\.venv\Scripts\python.exe -m invoice_app.database initialize`. This applies
+  the current snapshot, including migrations 001–004 and schema version 4.
+  Do not also run historical migrations against that fresh snapshot.
+- **Existing database:** back up database and invoice folders, stop the app, and
+  run `.\.venv\Scripts\python.exe -m invoice_app.database status`. For an
+  unversioned database, inspect which migrations are actually installed. If
+  001–003 are confirmed and 004 is absent, run
+  `.\.venv\Scripts\python.exe -m invoice_app.database migrate --baseline-version 3`.
+  Use the inspected version (0–4), never assume the example is correct. Once
+  versioned, use `migrate` without the baseline argument. The runner checks the
+  claimed baseline and applies only later scripts, in order, in one transaction.
+
+Migration 004 and the new operator commands are **NOT VERIFIED against SQL Server**;
+no migration was applied during Phase 6. See [operations](docs/PHASE4_OPERATIONS.md)
+for legacy provenance failures, required manual checks and recovery. Switch back
+to a dedicated runtime identity before starting Streamlit. Runtime permissions
+are SELECT/INSERT/UPDATE on the app tables and UPDATE on `InternalSkuSequence`,
+without schema administration, db_owner, or sysadmin rights. Internal SKUs remain
+separate from supplier codes and barcodes; processed-only uniqueness and supplier
+mapping provenance constraints remain in place.
+
+## Controlled operation and optional context
+
+`APP_DEPLOYMENT=local` and loopback binding support one trusted OS user. Review
+and post permissions are checked on the server using `APP_LOCAL_PERMISSIONS`.
+These settings are not per-person authentication on a shared server. Keep CORS
+and XSRF protection enabled. `APP_ENV=production` requires verified encrypted SQL
+transport; it does not enable shared access. Shared identity/authorization and
+TLS ingress remain release blockers, and external sharing fails closed.
+
+Leave `RAG_ENABLED=false`. If separately authorized, configure `RAG_BASE_URL`
+and integer `RAG_TIMEOUT_SECONDS` (1–30). HTTP is loopback-only; remote endpoints
+require HTTPS. Optional `RAG_API_KEY` sends `X-API-Key`; alternatively
+`RAG_BEARER_TOKEN` sends a bearer Authorization header. Choose at most one and
+store it outside source. Requests use only `/api/ask`, do not follow redirects,
+and are bounded by question/response/tool limits. Responses require a nonempty
+text answer, bounded string/object source/evidence lists, and an optional text
+search mode. This context is untrusted and advisory; source, catalog and approval
+checks still control posting. No RAG server or paid service is started by setup.
 
 ## Remaining work
 
-- Run a live Streamlit review and posting check when Ammar requests implementation verification.
-- Verify migration 004, SQL concurrency/recovery and live restart/resume in an authorized isolated environment. See [operations](docs/PHASE4_OPERATIONS.md); external sharing remains disabled pending trusted identity, ingress and permissions. Retention/backup policy remains unresolved.
-- Add a catalog-master correction flow for supplier SKU/barcode conflicts; the current workbench blocks those conflicts and explains that the catalog identifiers need correction.
+- **NOT VERIFIED:** isolated fresh initialization/upgrade, SQL locks, duplicate
+  concurrency, rollback, unknown-commit/file/history recovery, runtime grants and
+  trusted certificate handling; real Streamlit restart/resume and complete review/post flow.
+- **NOT VERIFIED:** actual OCR/LLM evaluation and external RAG contract. Those need
+  separate authorization. Offline checks do not establish production readiness.
+- Assign retention, backup/restore and capacity policies before controlled release.
+  Identifier conflicts require an authorized catalog correction outside this MVP;
+  the workbench continues to block them. See [operations](docs/PHASE4_OPERATIONS.md).

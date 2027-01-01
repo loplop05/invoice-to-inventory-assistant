@@ -8,7 +8,9 @@ from decimal import Decimal
 from typing import Any
 
 from invoice_app.database import DatabaseSettings, connect
-from invoice_app.inventory_lookup import normalize_product_name, match_products, apply_product_choice
+from invoice_app.inventory_lookup import (
+    normalize_product_name, group_exact_names, match_products, apply_product_choice,
+)
 from invoice_app.inventory_service import generate_internal_sku
 from invoice_app.invoice_models import (
     CatalogProduct, InvoiceApproval, InvoiceLineProposal, InvoiceProposal,
@@ -107,6 +109,17 @@ def post_invoice(
             stored_file_path=stored_file_path,
         )
 
+        # Lazy, transaction-local name facts; no workbench or stock cache is used.
+        name_matches = None
+
+        def find_names(name):
+            nonlocal name_matches
+            if name_matches is None:
+                name_matches = _load_name_matches(
+                    cursor, [item.product_name.value for item in proposal.items]
+                )
+            return name_matches.get(normalize_product_name(name), [])
+
         created_skus: list[str] = []
         for item in proposal.items:
             quantity = _required_decimal(item.quantity.value, "quantity")
@@ -118,9 +131,14 @@ def post_invoice(
                 item=item,
                 selected_product_id=selected_products.get(item.line_number),
                 create_new=item.line_number in create_new_lines,
+                find_names=find_names,
             )
             if created_sku is not None:
                 created_skus.append(created_sku)
+                if name_matches is not None:
+                    name_matches.setdefault(normalize_product_name(item.product_name.value), []).append(
+                        (product_id, created_sku, item.product_name.value)
+                    )
 
             cursor.execute(
                 "UPDATE dbo.Products "
@@ -283,6 +301,7 @@ def _resolve_product(
     item: InvoiceLineProposal,
     selected_product_id: int | None = None,
     create_new: bool = False,
+    find_names=None,
 ) -> tuple[int, str | None]:
     supplier_sku = _optional_text(item.supplier_sku.value)
     barcode = _optional_text(item.barcode.value)
@@ -295,8 +314,10 @@ def _resolve_product(
                             _find_by_barcode(cursor, barcode)) if barcode else ()
     match = match_products(supplier_matches, barcode_matches)
     if match.status == "unmatched" and selected_product_id is None:
+        rows = (find_names(product_name) if find_names is not None else
+                _load_name_matches(cursor, [product_name]).get(normalize_product_name(product_name), []))
         names = tuple(CatalogProduct(int(row[0]), row[1], row[2])
-                      for row in _find_by_exact_name(cursor, product_name))
+                      for row in rows)
         match = match_products((), (), names)
     decision = apply_product_choice(match, selected_product_id, create_new)
     if decision.status == "matched":
@@ -396,16 +417,12 @@ def _find_by_barcode(cursor: Any, barcode: str) -> list[tuple[Any, ...]]:
     return list(cursor.fetchall())
 
 
-def _find_by_exact_name(cursor: Any, product_name: str) -> list[tuple[Any, ...]]:
-    normalized_target = normalize_product_name(product_name)
+def _load_name_matches(cursor: Any, product_names: list[str]) -> dict[str, list]:
     cursor.execute(
         "SELECT ProductId, InternalSKU, ProductName "
         "FROM dbo.Products WITH (UPDLOCK, HOLDLOCK) WHERE IsActive = 1"
     )
-    return [
-        row for row in cursor.fetchall()
-        if normalize_product_name(str(row[2])) == normalized_target
-    ]
+    return group_exact_names(cursor, product_names)
 
 
 def _save_supplier_mapping(

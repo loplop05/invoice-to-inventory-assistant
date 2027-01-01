@@ -20,6 +20,7 @@ class PostingTests(OfflineTestCase):
         super().setUp()
         self.connection = MagicMock()
         self.cursor = self.connection.cursor.return_value
+        self.cursor.__iter__.side_effect = lambda: iter(self.cursor.fetchall())
         self.cursor.rowcount = 1
         self.cursor.fetchone.side_effect = [(2,), None, (10,), (5, None), (5, None)]
         self.cursor.fetchall.return_value = [(5, "EXISTING-5")]
@@ -133,7 +134,8 @@ class PostingTests(OfflineTestCase):
         ):
             with self.subTest(text=text), patch(
                 "invoice_app.source_validation.read_invoice", return_value=reading(text),
-            ), self.assertRaises(posting.InvoicePostingError):
+            ), patch("invoice_app.source_validation.source_file_hash", return_value="unchanged"), \
+                    self.assertRaises(posting.InvoicePostingError):
                 self.post()
         self.connect.assert_not_called()
 
@@ -203,6 +205,7 @@ class MatchingTests(OfflineTestCase):
         super().setUp()
         self.connection = MagicMock()
         self.cursor = self.connection.cursor.return_value
+        self.cursor.__iter__.side_effect = lambda: iter(self.cursor.fetchall())
         self.cursor.rowcount = 1
         self.cursor.fetchone.return_value = (8, None)
 

@@ -15,8 +15,8 @@ from tests.test_agent import response, tool_call
 
 
 SETTINGS = AgentSettings(model="offline-fake")
-RAG_OFF = RagSettings(enabled=False, base_url="http://offline.invalid", timeout_seconds=1)
-RAG_ON = RagSettings(enabled=True, base_url="http://offline.invalid", timeout_seconds=1)
+RAG_OFF = RagSettings(enabled=False, base_url="https://offline.invalid", timeout_seconds=1)
+RAG_ON = RagSettings(enabled=True, base_url="https://offline.invalid", timeout_seconds=1)
 PRODUCT = {"product_id": 5, "product_name": "Blue Pen", "internal_sku": "EXISTING-5", "barcode": None}
 
 
@@ -173,7 +173,7 @@ class CatalogChecksTests(OfflineTestCase):
             "find_supplier": [{"supplier_id": 2}],
             "check_duplicate": {"is_duplicate": False, "existing_invoice": None},
             "find_supplier_product_code": [PRODUCT], "find_product_by_barcode": [],
-            "find_product_by_exact_name": [],
+            "find_products_by_exact_names": {},
         }
         return {name: self.enterContext(patch(f"invoice_app.inventory_lookup.{name}", autospec=True, return_value=result))
                 for name, result in results.items()}
@@ -187,7 +187,7 @@ class CatalogChecksTests(OfflineTestCase):
         lookups["find_supplier"].assert_called_once()
         lookups["check_duplicate"].assert_called_once_with(2, "INV-42", settings=None)
         lookups["find_supplier_product_code"].assert_called_once_with(2, "PEN-1", settings=None)
-        lookups["find_product_by_exact_name"].assert_not_called()
+        lookups["find_products_by_exact_names"].assert_not_called()
         self.assertEqual(sum(not call["cached"] for call in first.lookup_calls), 3)
         self.assertEqual(sum(call["cached"] for call in first.lookup_calls), 1)
         original, cached = first.lookup_calls[-2:]
@@ -200,10 +200,11 @@ class CatalogChecksTests(OfflineTestCase):
         draft = proposal()
         draft.items[0].supplier_sku = field(None)
         draft.items.append(draft.items[0].model_copy(deep=True, update={"line_number": 2, "product_name": field("BLUE-pen")}))
-        lookups["find_product_by_exact_name"].return_value = [PRODUCT]
+        lookups["find_products_by_exact_names"].return_value = {"blue pen": [PRODUCT]}
         result = check_invoice_catalog(draft)
-        lookups["find_product_by_exact_name"].assert_called_once_with("Blue Pen", settings=None)
-        self.assertTrue(result.lookup_calls[-1]["cached"])
+        lookups["find_products_by_exact_names"].assert_called_once_with(["Blue Pen", "BLUE-pen"], settings=None)
+        self.assertEqual([row.product.product_id for row in result.match_results.values()], [5, 5])
+        self.assertFalse(result.lookup_calls[-1]["cached"])
 
     def test_identifier_conflict_is_preserved_and_does_not_fall_back_to_name(self):
         lookups = self.fake_lookups()
@@ -212,7 +213,7 @@ class CatalogChecksTests(OfflineTestCase):
         lookups["find_product_by_barcode"].return_value = [{**PRODUCT, "product_id": 6}]
         result = check_invoice_catalog(draft)
         self.assertEqual(result.match_results[1].status, "conflict")
-        lookups["find_product_by_exact_name"].assert_not_called()
+        lookups["find_products_by_exact_names"].assert_not_called()
 
     def test_duplicate_and_catalog_errors_remain_visible(self):
         lookups = self.fake_lookups()

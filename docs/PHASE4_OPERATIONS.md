@@ -25,11 +25,59 @@ provider were invented. Production use also needs credential and retention revie
 
 ## SQL setup, performed separately
 
-**Migration 004 has not been applied to any database.** Apply
-`sql/migrations/004_review_drafts.sql` to an isolated database first, using a
-separate schema-administration identity. Fresh installations use `sql/schema.sql`
-instead; do not apply both table-creation scripts to the same database.
-No automatic migration or database creation occurs in the workbench.
+**Migration 004 has not been applied to any database.** Phase 6 adds an explicit
+operator command and one `SchemaVersion` marker; it does not change the durable
+draft contract. Use a separate schema-administration identity. No automatic
+migration or database creation occurs in the workbench. New command behavior
+against SQL Server is **NOT VERIFIED**.
+
+From the repository root, after configuring an isolated target in the environment:
+
+```powershell
+# Fresh, empty database provisioned by its operator:
+.\.venv\Scripts\python.exe -m invoice_app.database initialize
+# Inspect an existing target without changing it:
+.\.venv\Scripts\python.exe -m invoice_app.database status
+# ONLY when 001–003 are independently confirmed and 004 is absent:
+.\.venv\Scripts\python.exe -m invoice_app.database migrate --baseline-version 3
+# Later runs on an already versioned database:
+.\.venv\Scripts\python.exe -m invoice_app.database migrate
+```
+
+These are separate paths: never initialize an existing database or apply old
+migrations after the fresh snapshot. Initialization rejects existing user tables
+or sequences. `initialize` applies `sql/schema.sql`, which already contains
+migrations 001–004 and version 4. For an unversioned installation, independently
+inspect the actual objects and choose the completed baseline, 0–4. A historical
+handoff claim alone is insufficient. Baseline 4 records an already inspected
+current schema without recreating `ReviewDrafts`.
+
+The migration command rejects inconsistent/unsupported versions, obtains a
+transaction-owned SQL application lock, and applies only later scripts, in order:
+001 supplier mapping provenance; 002 agent run history; 003 processed-invoice
+uniqueness; 004 durable reviews. The version marker and DDL commit together.
+An exception exits the transaction without a success marker. The marker records
+installation progress, not a complete schema-drift proof; inspect actual foreign
+keys, unique-index keys/filter, CHECK constraints, draft columns and indexes in
+the isolated acceptance run. No historical migration is edited or deleted.
+
+Stop app writers and back up SQL plus original invoice folders first. Old
+supplier mappings without trustworthy `SourceInvoiceId` cannot safely be
+backfilled automatically: migration 001 may fail on populated legacy tables.
+An operator must establish real provenance or stop the upgrade; never invent
+invoice IDs or relax NOT NULL/foreign-key constraints. Likewise, existing
+processed duplicates must be investigated before migration 003; never remove
+the unique index to force an upgrade. After an interrupted/unknown setup result,
+inspect `status` and the actual schema before retrying. A completed versioned
+installation is a no-op on repeat. Do not drop tables, restore older application
+code over a changed schema, or reverse migrations as an automatic recovery step.
+
+Before release, separately authorize isolated initialization and upgrades from
+the actual legacy baseline, repeat/no-op behavior, DDL failure rollback and
+concurrent operator execution. Verify processed-only uniqueness and mapping
+provenance, then all posting/review race and recovery checks below. Switch to
+the least-privilege runtime identity before starting Streamlit; only the operator
+setup commands require version-table writes or schema-lock/DDL privileges.
 
 `SQL_ENCRYPT=yes` and `SQL_TRUST_SERVER_CERTIFICATE=no` are independent safe
 defaults. Production (`APP_ENV=production`) rejects disabled encryption and
@@ -50,7 +98,8 @@ values are escaped. Never log a connection string.
 
 ## Durable review contract
 
-`dbo.ReviewDrafts` is the only added table. Each saved upload has a UUID, canonical
+`dbo.ReviewDrafts` is the Phase 4 lifecycle table (Phase 6 also adds the installation
+version marker). Each saved upload has a UUID, canonical
 inbox path, SHA-256, safe original name, versioned JSON snapshot, last actor,
 status, version, and creation/update times. The snapshot contains bounded source
 reading, normalized/raw proposals with evidence, response ID/model, validation

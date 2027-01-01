@@ -27,6 +27,8 @@ class OfflineTestCase(unittest.TestCase):
         # A developer's ignored .env must not affect tests or expose credentials.
         self.enterContext(patch("invoice_app.invoice_agent.load_dotenv"))
         self.enterContext(patch("invoice_app.access.load_dotenv"))
+        self.enterContext(patch("invoice_app.database.load_dotenv"))
+        self.enterContext(patch("invoice_app.rag_client.load_dotenv"))
         self.enterContext(patch.dict(os.environ, {"APP_DEPLOYMENT": "local", "APP_LOCAL_PERMISSIONS": "read,review,post", "APP_ENV": "development"}))
         # Avoid importing Streamlit's runtime under the subprocess/network guards.
         self.enterContext(patch.dict(sys.modules, {"streamlit": SimpleNamespace(
