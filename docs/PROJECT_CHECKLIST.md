@@ -1,6 +1,6 @@
 # Project Checklist
 
-This is the historical V1 checklist and acceptance context. [`REFACTOR_V2.md`](../REFACTOR_V2.md) is the single V2 scope and progress tracker; continue its next unfinished phase, exactly one per chat. Historical stack decisions and completed V1 phases below do not describe V2 implementation or authorize new verification. Keep their evidence intact. The tracker now points to Phase 4; Phase 3 evidence and remaining acceptance gates are recorded there.
+This is the historical V1 checklist and acceptance context. [`REFACTOR_V2.md`](../REFACTOR_V2.md) is the single V2 scope and progress tracker; continue its next unfinished phase, exactly one per chat. Historical stack decisions and completed V1 phases below do not describe V2 implementation or authorize new verification. Keep their evidence intact. The tracker now points to Phase 5; Phase 4's retained-reader decision, local OCR evidence and remaining acceptance gates are recorded there.
 
 ## Decisions already made
 
